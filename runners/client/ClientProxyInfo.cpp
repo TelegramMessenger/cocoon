@@ -185,7 +185,7 @@ void ClientProxyInfo::store_stats(td::StringBuilder &sb) {
        << to_ton((tokens_used_proxy_committed_to_db_ - exp_sc_tokens_used_) * price_per_token) << "/"
        << to_ton((tokens_used_proxy_committed_to_blockchain_ - exp_sc_tokens_used_) * price_per_token) << " ton)";
     sb << "<br/>\n";
-    sb << "automatic pay at: " << (exp_sc_tokens_used_ + safe_div(exp_sc_stake_, price_per_token) / 2)
+    sb << "automatic pay at: " << (exp_sc_tokens_payed_ - safe_div(exp_sc_stake_, price_per_token) / 2)
        << " tokens used<br/>\n";
     sb << "</td></tr>\n";
   }
