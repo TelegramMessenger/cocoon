@@ -91,7 +91,7 @@ NVIDIA GPUs with CC support can generate hardware attestations similar to TDX:
 
 Implementation: [`reprodebian/gpu_attest/gpu_attest.py`](../reprodebian/gpu_attest/gpu_attest.py)
 
-During TDX guest boot (via systemd service `nvidia-tdx.service`, runs before `cocoon-init`):
+During TEE guest boot (via systemd service `nvidia-tee.service`, runs before `cocoon-init`):
 
 1. Script calls NVIDIA attestation SDK
 2. Generates GPU evidence with random nonce

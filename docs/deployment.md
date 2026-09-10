@@ -238,7 +238,7 @@ CID = instance number * 10 + base CID (6 for worker, 7 for proxy, 4 for client)
 - `cocoon-worker-runner` - Main worker service
 - `cocoon-proxy-runner` - Main proxy service
 - `cocoon-vllm` - vLLM inference engine
-- `nvidia-tdx` - GPU attestation service
+- `nvidia-tee` - GPU attestation service
 
 **Common Examples:**
 

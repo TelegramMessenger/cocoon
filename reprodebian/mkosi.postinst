@@ -13,7 +13,7 @@ mkosi-chroot systemctl mask apt-daily.service apt-daily-upgrade.service dpkg-db-
 chmod go-w \
 	$BUILDROOT/var/lib/dkms/mok.pub \
 	$BUILDROOT/var/lib/dkms/mok.key \
-	$BUILDROOT/etc/systemd/system/nvidia-tdx.service \
+	$BUILDROOT/etc/systemd/system/nvidia-tee.service \
 	$BUILDROOT/etc/systemd/network/99-wired-dhcp.network
 
 

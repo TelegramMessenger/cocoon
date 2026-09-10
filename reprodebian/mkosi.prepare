@@ -7,7 +7,7 @@ if [[ "$1" == "final" ]]; then
   chmod 0600 "$BUILDROOT/var/lib/dkms/mok.key"
   chmod 0644 "$BUILDROOT/var/lib/dkms/mok.pub"
 
-  chmod 0644 "$BUILDROOT/etc/systemd/system/nvidia-tdx.service"
+  chmod 0644 "$BUILDROOT/etc/systemd/system/nvidia-tee.service"
   chmod 0755 "$BUILDROOT/etc/systemd/system/nvidia-persistenced.service.d"
   chmod 0644 "$BUILDROOT/etc/systemd/system/nvidia-persistenced.service.d/10-cmdline.conf"
 

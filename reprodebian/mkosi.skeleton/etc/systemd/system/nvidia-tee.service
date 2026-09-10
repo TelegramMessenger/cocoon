@@ -8,7 +8,7 @@ ConditionKernelCommandLine=cocoon_gpu
 Type=oneshot
 RemainAfterExit=true
 ExecStart=/usr/bin/nvidia-smi conf-compute -srs 1
-ExecStart=/opt/gpu_attest/tdx.sh
+ExecStart=/opt/gpu_attest/tee.sh
 
 [Install]
 WantedBy=multi-user.target
