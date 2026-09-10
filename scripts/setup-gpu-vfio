@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# setup-gpu-vfio - Prepare NVIDIA GPU for TDX VFIO passthrough (idempotent)
+# setup-gpu-vfio - Prepare NVIDIA GPU for TEE VFIO passthrough (idempotent)
+
+import argparse
 import os
 import sys
 import subprocess
@@ -72,18 +74,40 @@ def query_cc_mode(gpu_bdf: str) -> str:
         return 'off'
     sys.exit(f'ERROR: Unrecognized CC mode response for {gpu_bdf}:\n{output}'.strip())
 
+def query_has_ppcie(gpu_bdf: str) -> bool:
+    """Only Hopper arch has PPCIe support"""
+    ensure_gpu_tools()
+    try:
+        run([
+            'python3', str(GPU_TOOLS),
+            f'--gpu-bdf={gpu_bdf}',
+            '--query-ppcie-mode',
+        ], check=True, capture_output=True)
+    except FileNotFoundError as err:
+        sys.exit(f'ERROR: Failed to execute GPU tools: {err}')
+    except subprocess.CalledProcessError as err:
+        print(f'WARNING: PPCIe query failed for GPU: {gpu_bdf}: assuming unsupported')
+        return False
+
+    return True
+
 def enable_cc_mode(gpu_bdf: str):
     """Enable CC mode on GPU (disabling PPCIe first)"""
-    print(f'Enabling CC mode on {gpu_bdf}...')
-    # Step 1: Disable PPCIe mode (CC and PPCIe are mutually exclusive)
-    run([
-        'python3', str(GPU_TOOLS),
-        f'--gpu-bdf={gpu_bdf}',
-        '--set-ppcie-mode=off',
-        '--reset-after-ppcie-mode-switch'
-    ], check=True)
-    time.sleep(2)  # Wait for GPU reset to complete
+
+    if query_has_ppcie(gpu_bdf):
+        print(f'Disabling PPCIe mode on {gpu_bdf}...')
+        # Step 1: Disable PPCIe mode (CC and PPCIe are mutually exclusive)
+        # PPCIe mode is relevant only for Hopper architecture
+        run([
+            'python3', str(GPU_TOOLS),
+            f'--gpu-bdf={gpu_bdf}',
+            '--set-ppcie-mode=off',
+            '--reset-after-ppcie-mode-switch'
+        ], check=True)
+        time.sleep(2)  # Wait for GPU reset to complete
+
     # Step 2: Enable CC mode
+    print(f'Enabling CC mode on {gpu_bdf}...')
     run([
         'python3', str(GPU_TOOLS),
         f'--gpu-bdf={gpu_bdf}',
@@ -168,8 +192,8 @@ def reattach_normal(gpu_bdf: str):
 
 def disable_cc_mode(gpu_bdf: str):
     """Disable CC mode on GPU (also disable PPCIe for full restore)"""
-    print(f'Disabling CC and PPCIe modes on {gpu_bdf}...')
     # Step 1: Disable CC mode
+    print(f'Disabling CC mode on {gpu_bdf}...')
     run([
         'python3', str(GPU_TOOLS),
         f'--gpu-bdf={gpu_bdf}',
@@ -177,14 +201,17 @@ def disable_cc_mode(gpu_bdf: str):
         '--reset-after-cc-mode-switch'
     ], check=True)
     time.sleep(2)  # Wait for GPU reset to complete
-    # Step 2: Disable PPCIe mode
-    run([
-        'python3', str(GPU_TOOLS),
-        f'--gpu-bdf={gpu_bdf}',
-        '--set-ppcie-mode=off',
-        '--reset-after-ppcie-mode-switch'
-    ], check=True)
-    time.sleep(2)  # Wait for GPU reset to complete
+
+    if query_has_ppcie(gpu_bdf):
+        # Step 2: Disable PPCIe mode
+        print(f'Disabling PPCIe mode on {gpu_bdf}...')
+        run([
+            'python3', str(GPU_TOOLS),
+            f'--gpu-bdf={gpu_bdf}',
+            '--set-ppcie-mode=off',
+            '--reset-after-ppcie-mode-switch'
+        ], check=True)
+        time.sleep(2)  # Wait for GPU reset to complete
 
 def normalize_and_check_gpu(pci_addr: str) -> tuple[str, str]:
     """Normalize PCI address and check device exists, return (pci_addr, current_driver)"""
@@ -215,45 +242,55 @@ def normalize_and_check_gpu(pci_addr: str) -> tuple[str, str]:
     
     return pci_addr, current_driver
 
-def verify_gpu(pci_addr: str) -> bool:
+def verify_gpu(pci_addr: str, verbose: bool = True) -> bool:
     """Check if GPU is ready for VFIO passthrough (works without root)"""
     pci_addr, driver = normalize_and_check_gpu(pci_addr)
     
     ready = True
     
     # Check driver
-    if driver == 'vfio-pci':
-        print(f'✓ GPU {pci_addr} is bound to vfio-pci')
-    else:
-        print(f'✗ GPU {pci_addr} is bound to: {driver} (expected: vfio-pci)')
+    if driver != 'vfio-pci':
         ready = False
+
+    if verbose:
+        if driver == 'vfio-pci':
+            print(f'✓ GPU {pci_addr} is bound to vfio-pci')
+        else:
+            print(f'✗ GPU {pci_addr} is bound to: {driver} (expected: vfio-pci)')
     
     # Check CC mode (may require root, so handle gracefully)
+    cc_mode = 'unknown'
     try:
         ensure_gpu_tools()
         cc_mode = query_cc_mode(pci_addr)
-        if cc_mode == 'on':
-            print(f'✓ GPU {pci_addr} CC mode is enabled')
-        else:
-            print(f'✗ GPU {pci_addr} CC mode is: {cc_mode} (expected: on)')
+        if cc_mode != 'on':
             ready = False
+
+        if verbose:
+            if cc_mode == 'on':
+                print(f'✓ GPU {pci_addr} CC mode is enabled')
+            else:
+                print(f'✗ GPU {pci_addr} CC mode is: {cc_mode} (expected: on)')
     except (SystemExit, PermissionError, Exception):
-        # CC mode check failed (likely permissions), skip it
-        print(f'? GPU {pci_addr} CC mode check skipped (may require root)')
+        if verbose:
+            print(f'? GPU {pci_addr} CC mode check skipped (may require root)')
     
-    if not ready:
+    if verbose and not ready:
         print(f'  Run with --setup to configure')
+
+    if not verbose:
+        print(f'  {pci_addr} (driver: {driver}, CC mode: {cc_mode})')
     
     return ready
 
 def setup_gpu(pci_addr: str) -> None:
-    """Setup GPU for TDX VFIO passthrough"""
+    """Setup GPU for TEE VFIO passthrough"""
     pci_addr, driver = normalize_and_check_gpu(pci_addr)
     
     # Need root for actual setup
     check_root('GPU configuration')
     
-    print(f'Setting up GPU {pci_addr} for TDX VFIO passthrough...')
+    print(f'Setting up GPU {pci_addr} for TEE VFIO passthrough...')
     
     # Ensure gpu-admin-tools available
     ensure_gpu_tools()
@@ -268,7 +305,7 @@ def setup_gpu(pci_addr: str) -> None:
     
     # Early exit if already fully configured
     if driver == 'vfio-pci' and cc_mode == 'on':
-        print(f'GPU {pci_addr} already fully setup for TDX VFIO passthrough')
+        print(f'GPU {pci_addr} already fully setup for TEE VFIO passthrough')
         return
     
     # Setup udev rules for VFIO permissions (once for all GPUs)
@@ -277,7 +314,7 @@ def setup_gpu(pci_addr: str) -> None:
     # Detach for VFIO
     detach_vfio(pci_addr)
     
-    print(f'GPU {pci_addr} ready for TDX passthrough')
+    print(f'GPU {pci_addr} ready for TEE passthrough')
 
 def restore_gpu(pci_addr: str) -> None:
     """Restore GPU to normal usage"""
@@ -318,52 +355,54 @@ def list_nvidia_gpus():
         return []
 
 def main():
-    if len(sys.argv) < 2:
-        # Show info about available GPUs
+    parser = argparse.ArgumentParser(
+        description="GPU VFIO passthrough tool",
+        epilog="""
+Examples:
+  setup-gpu-vfio 0000:ab:00.00              # Verify GPU state
+  setup-gpu-vfio --setup 0000:ab:00.00      # Configure for VFIO
+  setup-gpu-vfio --restore 0000:ab:00.00    # Restore to normal
+
+Environment overrides:
+  GPU_ADMIN_TOOLS_DIR=/path/to/gpu-admin-tools
+  VFIO_DEVICE_GROUP=<existing-group-for-vfio>
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    action_group = parser.add_mutually_exclusive_group()
+    action_group.add_argument("--setup", dest="action", help="setup GPUs for VFIO passthrough", action="store_const", const="setup")
+    action_group.add_argument("--restore", dest="action", help="restore GPUs from VFIO passthrough", action="store_const", const="restore")
+    action_group.add_argument("--verify", dest="action", help="list GPUs or verify setup", action="store_const", const="verify")
+    parser.add_argument("pci_addr", nargs="?", help="PCI addr or 'multi'", default=None)
+    parser.set_defaults(action="verify")
+
+    args = parser.parse_args()
+
+    if args.action != 'verify' and not args.pci_addr:
+        sys.exit(f'ERROR: specify pci_addr')
+
+    if not args.pci_addr or args.pci_addr == 'multi':
         gpus = list_nvidia_gpus()
-        if gpus:
-            print('=================================')
-            print('NVIDIA GPUs found in system:')
-            ensure_gpu_tools()
-            for gpu in gpus:
-                pci_addr = f'0000:{gpu}' if not gpu.startswith('0000:') else gpu
-                driver_path = Path(f'/sys/bus/pci/devices/{pci_addr}/driver')
-                driver = driver_path.resolve().name if driver_path.exists() else 'none'
-                try:
-                    cc_mode = query_cc_mode(pci_addr)
-                    print(f'  {pci_addr} (driver: {driver}, CC mode: {cc_mode})')
-                except SystemExit:
-                    # CC mode query failed, just show driver
-                    print(f'  {pci_addr} (driver: {driver}, CC mode: unknown)')
-            print('=================================')
-        else:
+        if not gpus:
             print('No NVIDIA GPUs found')
-        
-        print('\nUsage: setup-gpu-vfio [--setup|--restore] <pci-address>')
-        print('Examples:')
-        print('  setup-gpu-vfio 0000:ab:00.00              # Verify GPU state')
-        print('  setup-gpu-vfio --setup 0000:ab:00.00      # Configure for VFIO')
-        print('  setup-gpu-vfio --restore 0000:ab:00.00    # Restore to normal')
-        print('\nEnvironment overrides:')
-        print('  GPU_ADMIN_TOOLS_DIR=/path/to/gpu-admin-tools')
-        print('  VFIO_DEVICE_GROUP=<existing-group-for-vfio>')
-        sys.exit(0 if gpus else 1)
-    
-    mode = 'verify'
-    pci_addr = sys.argv[1]
-    
-    if sys.argv[1] in ('--setup', '--restore'):
-        if len(sys.argv) != 3:
-            sys.exit(f'ERROR: PCI address required after {sys.argv[1]}')
-        mode = sys.argv[1][2:]  # Remove '--' prefix
-        pci_addr = sys.argv[2]
-    
-    if mode == 'restore':
-        restore_gpu(pci_addr)
-    elif mode == 'setup':
-        setup_gpu(pci_addr)
-    else:  # verify
-        verify_gpu(pci_addr)
+            parser.print_help()
+            sys.exit(1)
+
+        args.pci_addr = []
+        for gpu in gpus:
+            args.pci_addr.append(f'0000:{gpu}' if not gpu.startswith('0000:') else gpu)
+
+    pci_addrs = [args.pci_addr] if isinstance(args.pci_addr, str) else args.pci_addr
+    for pci_addr in pci_addrs:
+        if args.action == 'restore':
+            restore_gpu(pci_addr)
+        elif args.action == 'setup':
+            setup_gpu(pci_addr)
+        elif args.action == 'verify':
+            verify_gpu(pci_addr, verbose=(1 == len(pci_addrs)))
+        else:
+            parser.print_help()
+            sys.exit(f'ERROR: unexpected action: {args.action}')
 
 if __name__ == '__main__':
     main()
