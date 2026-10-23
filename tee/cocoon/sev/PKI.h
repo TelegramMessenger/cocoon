@@ -29,6 +29,8 @@ td::Result<std::string> make_product_cert_chain_path(td::Slice SEV_PKI_ROOT_DIR,
 td::Result<std::string> make_product_cert_chain_crl_path(td::Slice SEV_PKI_ROOT_DIR, ProductName product);
 td::Result<std::string> make_vcek_path(td::Slice SEV_PKI_ROOT_DIR);
 
+td::Slice make_kds_hwID(ProductName product_name, const AttestationReport &attestation_report);
+
 std::string make_kds_url_cert_chain(ProductName product_name);
 std::string make_kds_url_cert_chain_crl(ProductName product_name);
 std::string make_kds_url_vcek(ProductName product_name, td::Slice hwID, TCBVersionV0 tcb);

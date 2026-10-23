@@ -78,9 +78,11 @@ int main(int argc, char **argv) {
 
         sev::TCBVersionCastDevice tcb_version = {.as_uint64 = report.current_tcb};
         if (product_name == sev::ProductName::Turin) {
-          LOG(INFO) << "URL: " << sev::make_kds_url_vcek(product_name, report.chip_id.as_slice(), tcb_version.as_v1);
+          LOG(INFO) << "URL: "
+                    << sev::make_kds_url_vcek(product_name, make_kds_hwID(product_name, report), tcb_version.as_v1);
         } else {
-          LOG(INFO) << "URL: " << sev::make_kds_url_vcek(product_name, report.chip_id.as_slice(), tcb_version.as_v0);
+          LOG(INFO) << "URL: "
+                    << sev::make_kds_url_vcek(product_name, make_kds_hwID(product_name, report), tcb_version.as_v0);
         }
 
         return td::Status::OK();

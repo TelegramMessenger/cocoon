@@ -138,9 +138,11 @@ td::Result<ProductName> product_name_from_cpu(int family, int extended_model) {
     }
 
     case 0x1A: {
-      if (extended_model == 0x0 || extended_model == 0x1) {
+      if ((extended_model >= 0x00 && extended_model <= 0x2F) || (extended_model >= 0x40 && extended_model <= 0x4F) ||
+          (extended_model >= 0x60 && extended_model <= 0x7F)) {
         return ProductName::Turin;
       }
+
       break;
     }
   }

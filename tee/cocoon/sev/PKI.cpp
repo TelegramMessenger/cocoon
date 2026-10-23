@@ -43,6 +43,14 @@ td::Result<std::string> make_vcek_path(td::Slice SEV_PKI_ROOT_DIR) {
   return PSTRING() << SEV_PKI_ROOT_DIR << "/vcek.pem";
 }
 
+td::Slice make_kds_hwID(ProductName product_name, const AttestationReport& attestation_report) {
+  if (product_name == ProductName::Turin) {
+    return attestation_report.chip_id.as_slice().substr(0, 8);
+  }
+
+  return attestation_report.chip_id.as_slice();
+}
+
 namespace {
 
 td::CSlice KDS_URL_PREFIX{"https://kdsintf.amd.com/vcek/v1/"};
@@ -262,9 +270,9 @@ std::string make_kds_url_vcek(ProductName product_name, td::Slice hwID, TCBVersi
 }
 
 std::string make_kds_url_vcek(ProductName product_name, td::Slice hwID, TCBVersionV1 tcb) {
-  return PSTRING() << KDS_URL_PREFIX << product_name_to_string(product_name) << "/" << hwID << "?fmcSPL=" << tcb.fmc
-                   << "&blSPL=" << tcb.boot_loader << "&teeSPL=" << tcb.tee << "&snpSPL=" << tcb.snp
-                   << "&ucodeSPL=" << tcb.microcode;
+  return PSTRING() << KDS_URL_PREFIX << product_name_to_string(product_name) << "/" << td::format::as_hex_dump<0>(hwID)
+                   << "?fmcSPL=" << tcb.fmc << "&blSPL=" << tcb.boot_loader << "&teeSPL=" << tcb.tee
+                   << "&snpSPL=" << tcb.snp << "&ucodeSPL=" << tcb.microcode;
 }
 
 td::Result<X509_EXTENSION*> Certificate::get_extension(td::CSlice oid, td::CSlice sn) const {
