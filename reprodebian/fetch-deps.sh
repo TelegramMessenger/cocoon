@@ -15,15 +15,16 @@ wget -nc https://github.com/NVIDIA/nvtrust/archive/refs/tags/2025.10.09.001.tar.
 wget -nc https://github.com/google/fuse-archive/archive/refs/tags/v1.16.tar.gz -O "pkg-cache/fuse-archive-v1.16.tar.gz" || true
 
 # Fetch pinned OVMF.fd for reproducible TEE measurement (from same snapshot as other deps)
-if ! [[ -f "OVMF.fd" ]]; then
+if ! [[ -f "OVMF.fd" && -f "OVMF.amdsev.fd" ]]; then
   echo "Fetching OVMF.fd..."
   OVMF_DEB_URL="https://snapshot.debian.org/archive/debian/20250920T202831Z/pool/main/e/edk2/ovmf_2025.02-9_all.deb"
   wget "$OVMF_DEB_URL" -O mkosi.cache/ovmf.deb
   mkdir -p .tmp
   ar p mkosi.cache/ovmf.deb data.tar.xz | tar -xJf - -C .tmp
   cp .tmp/usr/share/ovmf/OVMF.fd OVMF.fd
+  cp .tmp/usr/share/ovmf/OVMF.amdsev.fd OVMF.amdsev.fd
   rm -rf .tmp mkosi.cache/ovmf.deb
-  echo "OVMF.fd fetched (version 2025.02-9)"
+  echo "OVMF.fd and OVMF.amdsev.fd fetched (version 2025.02-9)"
 fi
 
 # Verify OVMF checksum
@@ -32,6 +33,7 @@ if [[ -f checksums/ovmf.sha256 ]]; then
 else
   echo "Generating checksums/ovmf.sha256..."
   sha256sum OVMF.fd > checksums/ovmf.sha256
+  sha256sum OVMF.amdsev.fd >> checksums/ovmf.sha256
 fi
 
 # Verify fuse-archive checksum

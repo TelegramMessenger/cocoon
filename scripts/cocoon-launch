@@ -242,7 +242,8 @@ def qemu_tee_object (cpu_vendor : CPUVendor) -> list[str]:
             return ['-object', '{"qom-type":"tdx-guest","id":"tdx","quote-generation-socket":{"type":"vsock","cid":"2","port":"4050"}}']
 
         case CPUVendor.AMD:
-            return ['-object', '{"qom-type":"sev-snp-guest","id":"sev0","cbitpos":51,"reduced-phys-bits":1}']
+            return ['-object', '{"qom-type":"sev-snp-guest","id":"sev0","cbitpos":51,"reduced-phys-bits":1,'
+                '"kernel-hashes":true,"policy":196608}']   # 0x30000: SMT ok, DEBUG=0, MIGRATE_MA=0
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
@@ -634,12 +635,13 @@ def run_qemu(cfg: Config):
         cmdline += ' cocoon_fake_ton'
     cmdline += ' cocoon_gpu' if cfg.gpu else ' modprobe.blacklist=nvidia'
 
-    # Check OVMF
-    ovmf = Path(cfg.image_dir) / 'OVMF.fd'
-    if not ovmf.exists():
-        sys.exit(f'ERROR: OVMF.fd not found: {ovmf}')
-
     cpu_vendor = this_cpu_vendor ()
+
+    # Check OVMF
+    ovmf = Path(cfg.image_dir) / ('OVMF.amdsev.fd' if cpu_vendor == CPUVendor.AMD and not cfg.no_tee else 'OVMF.fd')
+    if not ovmf.exists():
+        sys.exit(f'ERROR: OVMF not found: {ovmf}')
+
 
     machine = 'q35,kernel-irqchip=split,memory-backend=mem0'
     tee_obj = []
