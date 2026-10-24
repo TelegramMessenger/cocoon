@@ -12,6 +12,7 @@
 #include "td/utils/overloaded.h"
 #include "td/net/utils.h"
 
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <openssl/bn.h>
@@ -665,6 +666,22 @@ td::Result<std::pair<SgxAttestationData, td::UInt384>> sgx_validate_quote(const 
   return std::make_pair(sgx_attestation_data, root_key_id);
 }
 
+// TD_ATTRIBUTES bits 0..7 form the TUD ("TD Under Debug") group; bit 0 is DEBUG. Per the TDX module ABI,
+// if any TUD bit is set the TD must be considered untrusted (the host can use off-TD debug to read/write
+// TD private memory and vCPU state).
+static constexpr td::uint64 TD_ATTRIBUTES_TUD_MASK = 0xFFull;
+
+static td::Status check_td_attributes(const TdxQuoteBody10 &body) {
+  td::uint64 td_attributes = 0;
+  static_assert(sizeof(td_attributes) == sizeof(body.td_attributes));
+  std::memcpy(&td_attributes, body.td_attributes, sizeof(td_attributes));  // little-endian on x86-64
+  if ((td_attributes & TD_ATTRIBUTES_TUD_MASK) != 0) {
+    return td::Status::Error(PSLICE() << "TD is under debug (TD_ATTRIBUTES=0x" << td::format::as_hex(td_attributes)
+                                      << ", TUD bits set)");
+  }
+  return td::Status::OK();
+}
+
 td::Result<std::pair<TdxAttestationData, td::UInt384>> tdx_validate_quote(const Quote &quote) {
   TRY_RESULT(supplemental_data, validate_quote(quote));
 
@@ -672,10 +689,20 @@ td::Result<std::pair<TdxAttestationData, td::UInt384>> tdx_validate_quote(const 
   TRY_RESULT(quote_body, tdx_quote_to_body(quote.raw_quote));
 
   TdxAttestationData tdx_attestation_data{};
-  quote_body.visit(
-      td::overloaded([&](const TdxQuoteBody10 &body) { tdx_attestation_data = from_body(body); },
-                     [&](const TdxQuoteBody15 &body) { tdx_attestation_data = from_body(body); },
-                     [&](const SgxQuoteBody &body) { LOG(FATAL) << "TDX report expected while SGX found"; }));
+  // TD_ATTRIBUTES / XFAM are signed by the QE but are not part of MRTD/RTMRs, so the official image launched as
+  // a debug TD yields identical measurements. Enforce them explicitly (the quote signature was checked above).
+  td::Status attributes_status;
+  quote_body.visit(td::overloaded(
+      [&](const TdxQuoteBody10 &body) {
+        attributes_status = check_td_attributes(body);
+        tdx_attestation_data = from_body(body);
+      },
+      [&](const TdxQuoteBody15 &body) {
+        attributes_status = check_td_attributes(body.body10);
+        tdx_attestation_data = from_body(body);
+      },
+      [&](const SgxQuoteBody &body) { LOG(FATAL) << "TDX report expected while SGX found"; }));
+  TRY_STATUS(std::move(attributes_status));
 
   TRY_RESULT(supplemental, to<sgx_ql_qv_supplemental_t>(td::Slice(&supplemental_data[0], supplemental_data.size())))
   td::UInt384 root_key_id = td::as<td::UInt384>(supplemental.root_key_id);

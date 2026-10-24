@@ -33,6 +33,22 @@ td::StringBuilder &operator<<(td::StringBuilder &sb, const RATLSAttestationRepor
   return sb;
 }
 
+namespace {
+
+td::Status check_guest_policy(const GuestPolicy &policy) {
+  // DEBUG=1 lets the hypervisor use SNP_DBG_DECRYPT / SNP_DBG_ENCRYPT on guest memory.
+  if (policy.debug) {
+    return td::Status::Error("SEV-SNP guest policy allows debugging (POLICY.DEBUG=1)");
+  }
+  // MIGRATE_MA=1 allows a migration agent (chosen by the host) to be bound to the guest and export its memory.
+  if (policy.migrate_ma) {
+    return td::Status::Error("SEV-SNP guest policy allows a migration agent (POLICY.MIGRATE_MA=1)");
+  }
+  return td::Status::OK();
+}
+
+}  // namespace
+
 td::Result<RATLSVerifier> RATLSVerifier::make(td::actor::Scheduler *scheduler, const Config &config) {
   TRY_RESULT(trust_chain_manager, TrustChainManager::make(scheduler, config.PKI_ROOT_DIR));
 
@@ -78,6 +94,11 @@ td::Result<RATLSAttestationReport> RATLSVerifier::verify(const td::UInt512 &user
   }
 
   TRY_STATUS(vcek.verify_report(*attestation_report, user_claims));
+
+  // The guest policy is covered by the report signature but is NOT part of MEASUREMENT, so the official
+  // image launched with a weaker policy yields an identical measurement. Enforce it explicitly; this must
+  // happen only after the signature has been verified.
+  TRY_STATUS(check_guest_policy(attestation_report->policy));
 
   return RATLSAttestationReport{.measurement = attestation_report->measurement,
                                 .reportdata = attestation_report->report_data};
