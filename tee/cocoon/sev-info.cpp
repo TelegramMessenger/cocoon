@@ -221,6 +221,26 @@ int main(int argc, char **argv) {
     return td::Status::OK();
   });
 
+  option_parser.add_checked_option(
+      0, "check-host-data", "Fail unless HOST_DATA in this guest's attestation report equals <hex32>",
+      [&](td::Slice arg) {
+        TRY_RESULT(expected, td::hex_decode(td::trim(arg)));
+        if (expected.size() != sizeof(td::UInt256)) {
+          return td::Status::Error(PSTRING() << "expected 32-byte hex value, got " << expected.size() << " bytes");
+        }
+
+        TRY_RESULT(guest_device, sev::GuestDevice::open());
+        TRY_RESULT(report, guest_device.get_report(td::UInt512::zero()));
+        if (report.host_data.as_slice() != td::Slice(expected)) {
+          return td::Status::Error(PSTRING() << "HOST_DATA mismatch: report="
+                                             << td::hex_encode(report.host_data.as_slice())
+                                             << " expected=" << td::hex_encode(expected));
+        }
+        LOG(INFO) << "HOST_DATA matches: " << td::hex_encode(expected);
+
+        return td::Status::OK();
+      });
+
   option_parser.add_checked_option(0, "print-derived-key", "Print derived key", [&](td::Slice arg) {
     auto [path, key_name] = td::split(arg, ':');
 
