@@ -50,6 +50,23 @@ measurement at the launch, family ID, Image ID, Guest Policy. Please refer to
 [4] for the details, "7.2. Key Derivation". This is used as a master key and
 various keys are derived from it through KDF.
 
+## Pinned ARK keys
+
+`tee/cocoon/sev/PKI.cpp` (`pinned_ark_spki_sha384_hex`) pins the AMD Root Key (ARK) of each product by the
+SHA-384 of its DER SubjectPublicKeyInfo. A downloaded cert chain whose ARK does not match, or whose ASK is not
+signed by that ARK, is rejected, so a substituted chain cannot be used to mint VCEKs.
+
+To (re)compute a pin from a cert chain (`<Product>.cert_chain.pem` holds ASK then ARK):
+
+    awk '/BEGIN CERT/{n++} n==2' Milan.cert_chain.pem > ark.pem
+    openssl x509 -in ark.pem -noout -subject -issuer      # both must be the AMD ARK-<Product> name
+    openssl x509 -in ark.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha384
+
+Take the value from at least two independent sources and only pin it if they agree, e.g. AMD KDS
+(`https://kdsintf.amd.com/vcek/v1/<Product>/cert_chain`), the ARK/ASK downloads on AMD's SEV developer page,
+and an independent project that embeds AMD's roots (e.g. virtee/sev). Never derive a pin only from a file
+fetched on a machine you are trying to protect.
+
 ## RA-TLS
 
 RA-TLS for AMD SEV conceptually is organized the same way as it is for Intel

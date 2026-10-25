@@ -1,6 +1,7 @@
 #include "tee/cocoon/sev/PKI.h"
 
 #include <openssl/asn1.h>
+#include <openssl/crypto.h>
 #include <openssl/bn.h>
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
@@ -13,6 +14,7 @@
 #include <openssl/types.h>
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
+#include <openssl/x509v3.h>
 
 #include "td/actor/core/SchedulerContext.h"
 #include "td/utils/filesystem.h"
@@ -128,7 +130,60 @@ void STACK_OF_X509_CRL_free(stack_st_X509_CRL* sk) {
   }
 }
 
-td::Status parse_certificate(X509_STORE* store, td::Slice path) {
+// SHA-384 of the DER SubjectPublicKeyInfo of each product's AMD Root Key (ARK).
+// The cert chain is downloaded from AMD KDS at boot; without a pin, whoever can serve that download (or write the
+// file) could install their own "ARK"/"ASK", mint VCEKs and forge SEV-SNP attestation reports. Pinning the key
+// rather than the certificate survives AMD re-issuing the ARK certificate with the same key.
+//
+// Values MUST be obtained out of band and cross-checked against at least two independent sources;
+// see docs/amd-tee.md, "Pinned ARK keys". An empty pin makes that product's trust chain fail to load (fail closed).
+td::Slice pinned_ark_spki_sha384_hex(ProductName product) {
+  switch (product) {
+    case ProductName::Milan:
+      return "1249f67f15cf229a4069195e1a9ce537d1765ef706a1f4a123c36be9518786515d25ecc007f366b564d2b3f31c48082e";
+    case ProductName::Genoa:
+      return "32ab53a6ce5ec14926207396e5c475ae768a6a9831b7e860b5acf2e1c1dff222bc5a8bfc43eb5e06393189c1f246d880";
+    case ProductName::Turin:
+      return "3475f08a9727f8ac9a1deaea5f2a2097aa59d64d05c2a678c229c873e6359d3a6926287a2a22cd5f88a385e333a2fcc5";
+    default:
+      return "";
+  }
+}
+
+td::Status check_pinned_ark(ProductName product, X509* ark, X509* ask) {
+  const auto pin_hex = pinned_ark_spki_sha384_hex(product);
+  if (pin_hex.empty()) {
+    return td::Status::Error(PSTRING() << "Trust Chain: no pinned ARK key for " << product);
+  }
+  TRY_RESULT(pin, td::hex_decode(pin_hex));
+
+  unsigned char* spki_der = nullptr;
+  const int spki_len = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(ark), &spki_der);
+  if (spki_len <= 0) {
+    return td::create_openssl_error(-1, "Trust Chain: cannot encode ARK public key");
+  }
+  const auto digest = SHA384(td::Slice(reinterpret_cast<const char*>(spki_der), static_cast<size_t>(spki_len)));
+  OPENSSL_free(spki_der);
+
+  if (pin.size() != sizeof(digest.raw) || CRYPTO_memcmp(digest.raw, pin.data(), pin.size()) != 0) {
+    return td::Status::Error(PSTRING() << "Trust Chain: ARK public key for " << product
+                                       << " does not match the pinned AMD root key (got sha384="
+                                       << td::hex_encode(digest.as_slice()) << ")");
+  }
+
+  // The pinned ARK must be self-signed and must have signed the ASK.
+  EVP_PKEY* ark_key = X509_get0_pubkey(ark);
+  if (ark_key == nullptr || X509_verify(ark, ark_key) != 1) {
+    return td::create_openssl_error(-1, "Trust Chain: ARK is not self-signed");
+  }
+  if (X509_verify(ask, ark_key) != 1) {
+    return td::create_openssl_error(-1, "Trust Chain: ASK is not signed by the pinned ARK");
+  }
+
+  return td::Status::OK();
+}
+
+td::Status parse_certificate(X509_STORE* store, td::Slice path, ProductName product) {
   using ScopedX509 = openssl_ptr<X509, X509_free>;
 
   TRY_RESULT(chain_pem, td::read_file_str(path.str()));
@@ -163,6 +218,19 @@ td::Status parse_certificate(X509_STORE* store, td::Slice path) {
     }
   }
   CHECK(sk_X509_num(chain.get()) == 2);
+
+  // Identify ARK (self-issued) and ASK without relying on the order in the file, then enforce the pin before
+  // anything is added to the trust store.
+  X509* first = sk_X509_value(chain.get(), 0);
+  X509* second = sk_X509_value(chain.get(), 1);
+  const bool first_is_root = X509_check_issued(first, first) == X509_V_OK;
+  const bool second_is_root = X509_check_issued(second, second) == X509_V_OK;
+  if (first_is_root == second_is_root) {
+    return td::Status::Error("Trust Chain Certificate: expected exactly one self-issued (ARK) certificate");
+  }
+  X509* ark = first_is_root ? first : second;
+  X509* ask = first_is_root ? second : first;
+  TRY_STATUS(check_pinned_ark(product, ark, ask));
 
   for (int i = 0; i < 2; ++i) {
     auto cert = sk_X509_value(chain.get(), i);
@@ -474,7 +542,7 @@ td::Result<TrustChain> TrustChain::parse(td::Slice product_name_and_path_prefix)
   TRY_RESULT(product, product_name_from_name(product_name));
   TRY_RESULT(cert_chain_crl, read_crl(PSTRING () << path_prefix << cert_chain_crl_pem));
   OPENSSL_MAKE_PTR(x509, X509_STORE_new(), X509_STORE_free, "Cannot create X509_STORE");
-  TRY_STATUS(parse_certificate(x509.get(), PSTRING() << path_prefix << cert_chain_pem));
+  TRY_STATUS(parse_certificate(x509.get(), PSTRING() << path_prefix << cert_chain_pem, product));
   TRY_STATUS(add_crl(x509.get(), cert_chain_crl.get()));
 
   return TrustChain(product, std::move(x509));
