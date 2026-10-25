@@ -63,14 +63,18 @@ union GuestPolicyCastDevice {
 };
 static_assert(sizeof(GuestPolicyCastDevice) == sizeof(GuestPolicy));
 
+// MSG_KEY_REQ GUEST_FIELD_SELECT, least-significant bit first (SEV-SNP Firmware ABI): bit 0 GUEST_POLICY,
+// 1 IMAGE_ID, 2 FAMILY_ID, 3 MEASUREMENT, 4 GUEST_SVN, 5 TCB_VERSION, 6 LAUNCH_MIT_VECTOR (message version 2).
+// The previous declaration listed them in reverse order, so "image_id" actually selected TCB_VERSION and
+// "guest_policy" was never reachable.
 struct GuestFieldSelect {
-  td::uint64 launch_mit_vector : 1;
-  td::uint64 tcb_version : 1;
-  td::uint64 guest_svn : 1;
-  td::uint64 measurement : 1;
-  td::uint64 family_id : 1;
-  td::uint64 image_id : 1;
   td::uint64 guest_policy : 1;
+  td::uint64 image_id : 1;
+  td::uint64 family_id : 1;
+  td::uint64 measurement : 1;
+  td::uint64 guest_svn : 1;
+  td::uint64 tcb_version : 1;
+  td::uint64 launch_mit_vector : 1;
   td::uint64 reserved : 57;
 };
 static_assert(sizeof(GuestFieldSelect) == sizeof(td::uint64));
