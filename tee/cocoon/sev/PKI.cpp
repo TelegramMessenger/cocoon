@@ -315,8 +315,14 @@ td::Status VCEKCertificate::verify_report(const AttestationReport& report, const
 td::Status VCEKCertificate::verify_signature(const ECDSASignature& signature, td::Slice body) const {
   auto sig = signature.native_handle();
   const auto md = SHA384(body);
-  EVP_PKEY* pkey = X509_get_pubkey(x509_.get());
-  const int rc = ECDSA_do_verify(md.raw, td::narrow_cast<int>(sizeof(md.raw)), sig, EVP_PKEY_get1_EC_KEY(pkey));
+  // X509_get0_pubkey borrows the key (no reference taken); EVP_PKEY_get1_EC_KEY returns a new reference that we
+  // own and free. The previous X509_get_pubkey + get1 pair leaked both objects on every report verification.
+  EVP_PKEY* pkey = X509_get0_pubkey(x509_.get());
+  if (pkey == nullptr) {
+    return td::create_openssl_error(-1, "VCEK certificate has no public key");
+  }
+  OPENSSL_MAKE_PTR(ec_key, EVP_PKEY_get1_EC_KEY(pkey), EC_KEY_free, "VCEK public key is not an EC key");
+  const int rc = ECDSA_do_verify(md.raw, td::narrow_cast<int>(sizeof(md.raw)), sig, ec_key.get());
 
   if (rc <= 0) {
     if (!rc) {
