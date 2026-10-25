@@ -67,6 +67,28 @@ Take the value from at least two independent sources and only pin it if they agr
 and an independent project that embeds AMD's roots (e.g. virtee/sev). Never derive a pin only from a file
 fetched on a machine you are trying to protect.
 
+## Minimum TCB
+
+`tee/cocoon/sev/RATLS.cpp` (`min_tcb_for`) rejects peers whose SEV-SNP TCB is below a per-product minimum.
+The check uses the SPL values in the peer's VCEK certificate (signed by AMD), and requires REPORTED_TCB in the
+report to match them. Firmware can only obtain VCEKs for TCBs at or below its own, so a host on older,
+vulnerable firmware or microcode cannot pass.
+
+Setting the minimum:
+
+1. For each product (Milan, Genoa, Turin), take the fixed-in versions from AMD's SEV-SNP security bulletins
+   (boot loader, TEE/PSP OS, SNP firmware, microcode, and for Turin also FMC).
+2. Check that the fleet is already at or above them: `sev-info --get-report` (or the health page) prints
+   `reported_tcb` on each host.
+3. Update `min_tcb_for` and release. Hosts below the minimum stop passing RA-TLS until they update.
+
+Review the values whenever AMD publishes a TCB-relevant bulletin.
+
+The microcode minimum is set per CPU variant (`kMicrocodeMins`, keyed by the CPUID fields of the signed report),
+because variants sharing a VCEK product name (Milan/Milan-X, Genoa/Genoa-X/Bergamo/Siena, Turin/Turin Dense) use
+different microcode numbering. Reports older than version 3 carry no CPUID and are rejected. Current values
+implement AMD-SB-3019 (CVE-2024-56161).
+
 ## RA-TLS
 
 RA-TLS for AMD SEV conceptually is organized the same way as it is for Intel

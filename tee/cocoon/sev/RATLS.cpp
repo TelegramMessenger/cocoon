@@ -1,7 +1,9 @@
 #include "tee/cocoon/sev/RATLS.h"
 
 #include <cstring>
+#include <optional>
 
+#include "td/utils/format.h"
 #include "td/utils/misc.h"
 #include "td/utils/tl_helpers.h"
 
@@ -45,6 +47,129 @@ td::Status check_guest_policy(const GuestPolicy &policy) {
   if (policy.migrate_ma) {
     return td::Status::Error("SEV-SNP guest policy allows a migration agent (POLICY.MIGRATE_MA=1)");
   }
+  return td::Status::OK();
+}
+
+struct MinTcb {
+  long fmc;  // Turin (VCEK structVersion 1) only; ignored for older products
+  long boot_loader;
+  long tee;
+  long snp;
+};
+
+// Minimum acceptable SEV-SNP firmware TCB per product (the microcode minimum is per CPU variant, see below).
+// Without this, a host running known-vulnerable SNP firmware or microcode still passes attestation: AMD keeps
+// issuing (and does not revoke) VCEKs for old TCBs.
+//
+// Values are taken only from AMD security bulletins. Currently AMD-SB-3019 / CVE-2024-56161:
+//   Milan: SEV FW 1.55.29 -> TCB[SNP] = 0x18;  Genoa: SEV FW 1.55.40 -> TCB[SNP] = 0x17.
+// The bulletin specifies no boot loader / TEE / FMC minimums, and no TCB[SNP] for Turin (only microcode), so
+// those are 0. Raise values whenever AMD publishes a TCB-relevant fix; see docs/amd-tee.md, "Minimum TCB".
+// A missing entry rejects that product (fail closed).
+std::optional<MinTcb> min_tcb_for(ProductName product) {
+  switch (product) {
+    case ProductName::Milan:
+      return MinTcb{.fmc = 0, .boot_loader = 0, .tee = 0, .snp = 0x18};
+    case ProductName::Genoa:
+      return MinTcb{.fmc = 0, .boot_loader = 0, .tee = 0, .snp = 0x17};
+    case ProductName::Turin:
+      return MinTcb{.fmc = 0, .boot_loader = 0, .tee = 0, .snp = 0};
+    case ProductName::Siena:  // Siena/Bergamo VCEKs carry the Genoa product name; never reached
+      return std::nullopt;
+  }
+
+  return std::nullopt;
+}
+
+struct MicrocodeMin {
+  int family;    // CPUID_FAM_ID from the report
+  int model;     // CPUID_MOD_ID from the report
+  int stepping;  // CPUID_STEP from the report
+  long microcode;
+  const char *name;
+};
+
+// Minimum microcode SPL per CPU variant, from AMD-SB-3019 (CVE-2024-56161: improper signature verification in
+// the microcode patch loader). The SPL is the low byte of the patch level listed in the bulletin. Variants that
+// share a VCEK product name (Milan/Milan-X, Genoa/Genoa-X/Bergamo/Siena, Turin/Turin Dense) have different
+// microcode numbering, so the variant is taken from the CPUID fields of the signed report (report version >= 3).
+constexpr MicrocodeMin kMicrocodeMins[] = {
+    {0x19, 0x01, 0x1, 0xDB, "Milan (CPUID 0x00A00F11, uCode 0x0A0011DB)"},
+    {0x19, 0x01, 0x2, 0x44, "Milan-X (CPUID 0x00A00F12, uCode 0x0A001244)"},
+    {0x19, 0x11, 0x1, 0x54, "Genoa (CPUID 0x00A10F11, uCode 0x0A101154)"},
+    {0x19, 0x11, 0x2, 0x4F, "Genoa-X (CPUID 0x00A10F12, uCode 0x0A10124F)"},
+    {0x19, 0xA0, 0x2, 0x19, "Bergamo/Siena (CPUID 0x00AA0F02, uCode 0x0AA00219)"},
+    {0x1A, 0x02, 0x1, 0x47, "Turin C1 (CPUID 0x00B00F21, uCode 0x0B002147)"},
+    {0x1A, 0x11, 0x0, 0x47, "Turin Dense B0 (CPUID 0x00B10F10, uCode 0x0B101047)"},
+};
+
+td::Result<const MicrocodeMin *> microcode_min_for(const AttestationReport &report) {
+  if (report.version < 3) {
+    return td::Status::Error(PSTRING() << "SEV-SNP report version " << report.version
+                                       << " has no CPUID fields; cannot determine the microcode minimum");
+  }
+  for (const auto &m : kMicrocodeMins) {
+    if (m.family == report.cpuid_fam_id && m.model == report.cpuid_mod_id && m.stepping == report.cpuid_step) {
+      return &m;
+    }
+  }
+  return td::Status::Error(PSTRING() << "No microcode minimum for CPU family 0x" << td::format::as_hex(report.cpuid_fam_id)
+                                     << " model 0x" << td::format::as_hex(report.cpuid_mod_id) << " stepping "
+                                     << static_cast<int>(report.cpuid_step));
+}
+
+// Enforce the minimum on the TCB the VCEK was issued for. The VCEK's SPL extensions are signed by AMD (ASK/ARK) and
+// firmware can only derive VCEKs for TCBs at or below its own, so they lower-bound the firmware that produced the
+// signature. REPORTED_TCB in the report must match them exactly (it is the TCB the firmware signed with).
+td::Status check_tcb(ProductName product, const VCEKCertificate &vcek, const AttestationReport &report) {
+  const td::uint64 reported_tcb = report.reported_tcb;
+  TRY_RESULT(struct_version, vcek.structVersion());
+  const bool has_fmc = struct_version == 1;  // same rule as VCEKCertificate::fmcSPL()
+
+  TCBVersionCastDevice tcb;
+  tcb.as_uint64 = reported_tcb;
+  const long rep_fmc = has_fmc ? static_cast<long>(tcb.as_v1.fmc) : 0;
+  const long rep_bl = has_fmc ? static_cast<long>(tcb.as_v1.boot_loader) : static_cast<long>(tcb.as_v0.boot_loader);
+  const long rep_tee = has_fmc ? static_cast<long>(tcb.as_v1.tee) : static_cast<long>(tcb.as_v0.tee);
+  const long rep_snp = has_fmc ? static_cast<long>(tcb.as_v1.snp) : static_cast<long>(tcb.as_v0.snp);
+  const long rep_ucode = has_fmc ? static_cast<long>(tcb.as_v1.microcode) : static_cast<long>(tcb.as_v0.microcode);
+
+  TRY_RESULT(vcek_bl, vcek.blSPL());
+  TRY_RESULT(vcek_tee, vcek.teeSPL());
+  TRY_RESULT(vcek_snp, vcek.snpSPL());
+  TRY_RESULT(vcek_ucode, vcek.ucodeSPL());
+  long vcek_fmc = 0;
+  if (has_fmc) {
+    TRY_RESULT_ASSIGN(vcek_fmc, vcek.fmcSPL());
+  }
+
+  if (vcek_bl != rep_bl || vcek_tee != rep_tee || vcek_snp != rep_snp || vcek_ucode != rep_ucode ||
+      vcek_fmc != rep_fmc) {
+    return td::Status::Error(PSTRING() << "VCEK TCB does not match REPORTED_TCB: vcek fmc/bl/tee/snp/ucode="
+                                       << vcek_fmc << "/" << vcek_bl << "/" << vcek_tee << "/" << vcek_snp << "/"
+                                       << vcek_ucode << " report=" << rep_fmc << "/" << rep_bl << "/" << rep_tee
+                                       << "/" << rep_snp << "/" << rep_ucode);
+  }
+
+  const auto min = min_tcb_for(product);
+  if (!min) {
+    return td::Status::Error(PSTRING() << "No minimum SEV-SNP TCB configured for " << product);
+  }
+  if ((has_fmc && vcek_fmc < min->fmc) || vcek_bl < min->boot_loader || vcek_tee < min->tee ||
+      vcek_snp < min->snp) {
+    return td::Status::Error(PSTRING() << "SEV-SNP TCB below minimum for " << product
+                                       << ": fmc/bl/tee/snp=" << vcek_fmc << "/" << vcek_bl << "/" << vcek_tee
+                                       << "/" << vcek_snp << " min=" << min->fmc << "/" << min->boot_loader << "/"
+                                       << min->tee << "/" << min->snp);
+  }
+
+  TRY_RESULT(ucode_min, microcode_min_for(report));
+  if (vcek_ucode < ucode_min->microcode) {
+    return td::Status::Error(PSTRING() << "SEV-SNP microcode SPL 0x" << td::format::as_hex(vcek_ucode)
+                                       << " below minimum 0x" << td::format::as_hex(ucode_min->microcode) << " for "
+                                       << ucode_min->name << " (CVE-2024-56161)");
+  }
+
   return td::Status::OK();
 }
 
@@ -100,6 +225,7 @@ td::Result<RATLSAttestationReport> RATLSVerifier::verify(const td::UInt512 &user
   // image launched with a weaker policy yields an identical measurement. Enforce it explicitly; this must
   // happen only after the signature has been verified.
   TRY_STATUS(check_guest_policy(attestation_report->policy));
+  TRY_STATUS(check_tcb(product_name, vcek, *attestation_report));
 
   // HOST_DATA is part of the signed report and is folded into image_hash(), so the allowlisted SEV image hash
   // pins (launch measurement, spec tree hash) just like the TDX image hash pins MRTD + RTMR3.
