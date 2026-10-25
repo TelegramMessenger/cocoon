@@ -2,6 +2,8 @@
 
 #include <time.h>
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -17,6 +19,7 @@
 #include "td/utils/Slice-decl.h"
 #include "td/utils/Status.h"
 #include "td/utils/StringBuilder.h"
+#include "td/utils/Time.h"
 #include "td/utils/UInt.h"
 
 #include "tee/cocoon/openssl_utils.h"
@@ -148,21 +151,30 @@ class TrustChain {
   Store store_;
 };
 
+// td::Time::now() of the last successful (re)load of the trust chains. Shared between TrustChainManager (all copies)
+// and TrustChainUpdater so that a reload refreshes the freshness deadline together with the chains.
+using TrustChainsLoadedAt = std::shared_ptr<std::atomic<double>>;
+
+inline TrustChainsLoadedAt make_trust_chains_loaded_at() {
+  return std::make_shared<std::atomic<double>>(td::Time::now());
+}
+
 class TrustChainManager {
  public:
   static td::Result<TrustChainManager> make(td::actor::Scheduler *scheduler, td::Slice PKI_ROOT_DIR);
 
  public:
   TrustChainManager() = default;
-  explicit TrustChainManager(td::SharedValue<std::shared_ptr<std::unordered_map<ProductName, TrustChain>>> trust_chains)
-      : trust_chains_(std::move(trust_chains)) {
+  explicit TrustChainManager(td::SharedValue<std::shared_ptr<std::unordered_map<ProductName, TrustChain>>> trust_chains,
+                             TrustChainsLoadedAt loaded_at = make_trust_chains_loaded_at())
+      : loaded_at_(std::move(loaded_at)), trust_chains_(std::move(trust_chains)) {
   }
 
  public:
   td::Status verify_cert(ProductName product_name, X509 *x509) const;
 
  private:
-  td::Timestamp loaded_at_{td::Timestamp::now()};
+  TrustChainsLoadedAt loaded_at_{make_trust_chains_loaded_at()};
   td::SharedValue<std::shared_ptr<std::unordered_map<ProductName, TrustChain>>> trust_chains_;
 };
 
@@ -171,6 +183,7 @@ class TrustChainUpdater : public td::actor::Actor {
   struct Config {
     std::string PKI_ROOT_DIR;
     td::SharedValue<std::shared_ptr<std::unordered_map<ProductName, TrustChain>>> trust_chains;
+    TrustChainsLoadedAt loaded_at;
     double check_interval_sec{86400.0};
   };
 

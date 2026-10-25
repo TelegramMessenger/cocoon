@@ -181,8 +181,12 @@ td::Status parse_certificate(X509_STORE* store, td::Slice path) {
 }
 
 td::Result<openssl_ptr<STACK_OF(X509_CRL), STACK_OF_X509_CRL_free>> read_crl(td::Slice path) {
+  // CRL files are re-downloaded by cocoon-sev-pki-update.timer every 7 days (+ up to 24h random delay), so allow
+  // 10 days before treating the file as stale. mtime_nsec_ is in nanoseconds; compare in seconds.
+  constexpr td::uint64 kCrlFileMaxAgeSec = 10 * 86400;
   TRY_RESULT(stat, td::stat(path.str()));
-  if ((stat.mtime_nsec_ + 3 * 86400) < static_cast<td::uint64>(td::Clocks::system())) {
+  const td::uint64 mtime_sec = stat.mtime_nsec_ / 1000000000ull;
+  if (mtime_sec + kCrlFileMaxAgeSec < static_cast<td::uint64>(td::Clocks::system())) {
     return td::Status::Error(PSTRING() << path << " is outdated");
   }
 
@@ -508,23 +512,28 @@ td::Result<TrustChainManager> TrustChainManager::make(td::actor::Scheduler* sche
 
   td::SharedValue<std::shared_ptr<std::unordered_map<ProductName, TrustChain>>> shared_trust_chains(
       std::move(trust_chains));
+  auto loaded_at = make_trust_chains_loaded_at();
 
   if (scheduler) {
     LOG(INFO) << "Starting AMD SEV TrustChainUpdater";
 
     scheduler->run_in_context([&] {
-      td::actor::create_actor<TrustChainUpdater>("TrustChainUpdater",
-                                                 TrustChainUpdater::Config(PKI_ROOT_DIR.str(), shared_trust_chains))
+      td::actor::create_actor<TrustChainUpdater>(
+          "TrustChainUpdater", TrustChainUpdater::Config{.PKI_ROOT_DIR = PKI_ROOT_DIR.str(),
+                                                         .trust_chains = shared_trust_chains,
+                                                         .loaded_at = loaded_at})
           .release();
     });
   }
 
-  return TrustChainManager(shared_trust_chains);
+  return TrustChainManager(shared_trust_chains, loaded_at);
 }
 
 td::Status TrustChainManager::verify_cert(ProductName product_name, X509* x509) const {
-  constexpr size_t kRefreshThreshold = 14 * 86400;
-  if (td::Timestamp::in(kRefreshThreshold, loaded_at_).is_in_past()) {
+  // Fail closed if the trust chains (and their CRLs) have not been successfully reloaded for 14 days.
+  // loaded_at_ is refreshed by TrustChainUpdater::reload(), not just set once at construction.
+  constexpr double kRefreshThreshold = 14 * 86400;
+  if (td::Time::now() > loaded_at_->load() + kRefreshThreshold) {
     return td::Status::Error("TrustChain CRL outdated");
   }
 
@@ -557,6 +566,9 @@ void TrustChainUpdater::reload() {
   }
 
   config_.trust_chains.set_value(maybe_trust_chains.move_as_ok());
+  if (config_.loaded_at) {
+    config_.loaded_at->store(td::Time::now());
+  }
   LOG(INFO) << "AMD SEV TrustChains reloaded";
 }
 
