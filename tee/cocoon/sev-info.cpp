@@ -195,8 +195,15 @@ int main(int argc, char **argv) {
     td::UInt512 user_claims;
     user_claims.as_mutable_slice().copy_from(user_claims_bytes);
 
+    if (cert.native_handle() == nullptr) {
+      return td::Status::Error("--verify-report requires --vcek-certificate <path> before it");
+    }
+
     const auto ap = reinterpret_cast<const sev::AttestationReport *>(report.c_str());
-    LOG(INFO) << "Verify report: " << cert.verify_report(*ap, user_claims);
+    // Propagate the result: a failed verification must make sev-info exit non-zero (cocoon-init-sev runs under
+    // set -e and relies on it), not just log it.
+    TRY_STATUS(cert.verify_report(*ap, user_claims));
+    LOG(INFO) << "Report successfully verified";
 
     return td::Status::OK();
   });

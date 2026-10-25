@@ -44,29 +44,51 @@ init_tdx_pccs() {
   systemctl start pccs
 }
 
+# Download $1 from AMD KDS into a temp file under SEV_PKI_ROOT_DIR and print its path.
+# Only HTTP 200 is success. 429/5xx/network errors are retried (honouring a numeric Retry-After, else exponential
+# backoff) for up to 5 minutes; any other status fails immediately. Returns non-zero on failure, so callers'
+# `x=$(sev_kds_download ...)` aborts under set -e.
 sev_kds_download() {
-    local url="$1"
+  local url="$1"
+  local deadline=$(( $(boottime) + 300 ))
+  local delay=10
+  local file hdr code retry_after
 
-    cutoff_ts=$(($(boottime) + 300))
-    retry_after=10
+  while :; do
+    file=$(mktemp -p "${SEV_PKI_ROOT_DIR}" kds.download.XXXXXXX)
+    hdr=$(mktemp)
+    # %{http_code} works for HTTP/1.1 and HTTP/2 and is 000 when no response was received.
+    code=$(curl -sS --proto '=https' --connect-timeout 20 --max-time 60 \
+                -D "$hdr" -o "$file" -w '%{http_code}' "$url") || code=000
 
-    while [ "$(boottime)" -lt $cutoff_ts ]; do
-        file=$(mktemp -p "${SEV_PKI_ROOT_DIR}" kds.download.XXXXXXX)
-        hdrs=$(curl -s -v "$url" -o "$file" 2>&1 | grep '^<')
-
-        if [ 0 -eq $? ]; then
-            echo "$file"
-            return
+    case "$code" in
+      200)
+        rm -f "$hdr"
+        echo "$file"
+        return 0
+        ;;
+      429|500|502|503|504|000)
+        retry_after=$(awk 'tolower($1) == "retry-after:" { gsub("\r", ""); v = $2 } END { print v }' "$hdr")
+        if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
+          delay=$retry_after
         fi
+        ;;
+      *)
+        echo "ERR: AMD KDS returned HTTP $code for $url" >&2
+        rm -f "$file" "$hdr"
+        return 1
+        ;;
+    esac
 
-        if ! echo "${hdrs}" | head -n 1 | grep -q 'HTTP/1.1 429'; then
-            echo "ERR: AMD KDS rate limited us" >&2
-            exit 1
-        fi
-
-        sleep ${retry_after}
-        retry_after=$((retry_after * 2))
-    done
+    rm -f "$file" "$hdr"
+    if (( $(boottime) + delay >= deadline )); then
+      echo "ERR: AMD KDS download gave up (last HTTP $code): $url" >&2
+      return 1
+    fi
+    echo "WARN: AMD KDS HTTP $code, retrying in ${delay}s: $url" >&2
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+  done
 }
 
 sev_info_filter_color() {
