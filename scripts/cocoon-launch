@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # cocoon-launch - COCOON node launcher (worker/proxy/client/key-manager, QEMU or local)
 import argparse
+import base64
 import configparser
 import functools
 import os
@@ -236,14 +237,29 @@ def qemu_confidential_guest_support(cpu_vendor : CPUVendor) -> str:
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
-def qemu_tee_object (cpu_vendor : CPUVendor) -> list[str]:
+def spec_tree_hash(prepared_spec_dir: str) -> str:
+    """Spec tree hash exactly as the guest computes it (cocoon-init runs the same cocoon-prepare-spec)."""
+    prepare_spec_script = Path(__file__).parent.parent / 'reprodebian/cocoon-init/cocoon-prepare-spec'
+    with tempfile.TemporaryDirectory(prefix='cocoon-spec-hash-') as tmp:
+        result = run([str(prepare_spec_script), prepared_spec_dir, str(Path(tmp) / 'spec')],
+                     check=True, stdout=subprocess.PIPE, text=True)
+    spec_hash = result.stdout.strip().splitlines()[-1]
+    if not re.fullmatch(r'[0-9a-f]{64}', spec_hash):
+        sys.exit(f'ERROR: unexpected spec hash from cocoon-prepare-spec: {spec_hash!r}')
+    return spec_hash
+
+def qemu_tee_object (cpu_vendor : CPUVendor, spec_hash : str) -> list[str]:
     match cpu_vendor:
         case CPUVendor.Intel:
             return ['-object', '{"qom-type":"tdx-guest","id":"tdx","quote-generation-socket":{"type":"vsock","cid":"2","port":"4050"}}']
 
         case CPUVendor.AMD:
+            # host-data (32 bytes) = spec tree hash; it is reported as HOST_DATA in every attestation report.
+            # The guest refuses to boot if it differs from the spec it received.
+            host_data = base64.b64encode(bytes.fromhex(spec_hash)).decode()
             return ['-object', '{"qom-type":"sev-snp-guest","id":"sev0","cbitpos":51,"reduced-phys-bits":1,'
-                '"kernel-hashes":true,"policy":196608}']   # 0x30000: SMT ok, DEBUG=0, MIGRATE_MA=0
+                '"kernel-hashes":true,"policy":196608,'   # 0x30000: SMT ok, DEBUG=0, MIGRATE_MA=0
+                f'"host-data":"{host_data}"' '}']
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
@@ -648,7 +664,10 @@ def run_qemu(cfg: Config):
 
     if not cfg.no_tee:
         machine += ',confidential-guest-support={0}'.format(qemu_confidential_guest_support(cpu_vendor))
-        tee_obj = qemu_tee_object (cpu_vendor)
+        spec_hash = spec_tree_hash(cfg.prepared_spec_dir) if cpu_vendor == CPUVendor.AMD else ''
+        if spec_hash:
+            print(f'Spec tree hash (SEV-SNP host-data): {spec_hash}')
+        tee_obj = qemu_tee_object (cpu_vendor, spec_hash)
 
     gpu_cmd = ['-device', f'vfio-pci,host={cfg.gpu},bus=pci.0,iommufd=iommufd0'] if cfg.gpu else []
     tar_cmd = ['-drive', f'readonly=on,file={model_tar_file},id=drivecache,if=none,index=3,werror=report',

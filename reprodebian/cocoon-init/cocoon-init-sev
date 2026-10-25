@@ -58,6 +58,14 @@ spec_hash=$(prepare_spec)
 echo "Specification prepared successfully"
 echo "Spec hash: $spec_hash"
 
+# Bind the spec to attestation: the launcher passes the spec tree hash as SEV-SNP HOST_DATA, which is part of
+# every signed report and of the SEV image hash. Refuse to continue (before sealed keys are derived and before
+# /spec/init runs) if the spec we actually got differs from what the report claims.
+if ! sev-info --check-host-data "$spec_hash"; then
+  echo "ERR: spec hash does not match SEV-SNP HOST_DATA; refusing to boot" >&2
+  exit 1
+fi
+
 make_seal_keys
 render_ton_config
 generate_tee_certificate

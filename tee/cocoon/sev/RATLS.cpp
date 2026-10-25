@@ -29,6 +29,7 @@ td::StringBuilder &operator<<(td::StringBuilder &sb, const RATLSAttestationRepor
   sb << "AMD SEV AttestationReport\n";
   p("MEASUREMENT", report.measurement);
   p("REPORTDATA", report.reportdata);
+  p("HOST_DATA", report.host_data);
 
   return sb;
 }
@@ -100,8 +101,11 @@ td::Result<RATLSAttestationReport> RATLSVerifier::verify(const td::UInt512 &user
   // happen only after the signature has been verified.
   TRY_STATUS(check_guest_policy(attestation_report->policy));
 
+  // HOST_DATA is part of the signed report and is folded into image_hash(), so the allowlisted SEV image hash
+  // pins (launch measurement, spec tree hash) just like the TDX image hash pins MRTD + RTMR3.
   return RATLSAttestationReport{.measurement = attestation_report->measurement,
-                                .reportdata = attestation_report->report_data};
+                                .reportdata = attestation_report->report_data,
+                                .host_data = attestation_report->host_data};
 }
 
 }  // namespace sev

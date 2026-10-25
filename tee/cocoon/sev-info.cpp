@@ -245,7 +245,11 @@ int main(int argc, char **argv) {
     auto [path, key_name] = td::split(arg, ':');
 
     TRY_RESULT(guest_device, sev::GuestDevice::open());
-    TRY_RESULT (key, guest_device.get_derived_key (key_name));
+    // The SNP derived key cannot select HOST_DATA, so mix it into the key name: a guest booted with a different
+    // spec (different HOST_DATA) gets different sealed keys. HOST_DATA comes from the firmware-signed report.
+    TRY_RESULT(self_report, guest_device.get_report(td::UInt512::zero()));
+    auto bound_key_name = PSTRING() << key_name << ":host_data=" << td::hex_encode(self_report.host_data.as_slice());
+    TRY_RESULT (key, guest_device.get_derived_key (bound_key_name));
     TRY_STATUS(td::atomic_write_file(path.str(), key.as_slice()));
 
     // Output the derived key hash to stdout for script consumption

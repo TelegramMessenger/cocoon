@@ -29,13 +29,15 @@ constexpr td::CSlice SEV_VCEK = "1.3.6.1.4.1.12345.102";
 
 struct RATLSAttestationReport {
   td::UInt384 measurement;
-  td::UInt512 reportdata;           ///< User-defined report data
-				    ///
+  td::UInt512 reportdata;  ///< User-defined report data
+  td::UInt256 host_data;   ///< HOST_DATA set at launch; carries the spec tree hash (checked by the guest at boot)
+
   template <class StorerT>
   void store(StorerT &storer) const {
     using td::store;
     store(measurement, storer);
     store(reportdata, storer);
+    store(host_data, storer);
   }
 
   template <class ParserT>
@@ -43,6 +45,7 @@ struct RATLSAttestationReport {
     using td::parse;
     parse(measurement, parser);
     parse(reportdata, parser);
+    parse(host_data, parser);
   }
 };
 td::StringBuilder &operator<<(td::StringBuilder &sb, const RATLSAttestationReport& report);

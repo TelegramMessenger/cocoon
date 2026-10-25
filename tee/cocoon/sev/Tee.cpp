@@ -277,7 +277,8 @@ class SevTee : public cocoon::TeeInterface {
   td::Result<cocoon::RATLSAttestationReport> make_report(const td::UInt512 &user_claims) const override {
     TRY_RESULT(report, guest_device_.get_report(user_claims));
 
-    return RATLSAttestationReport{.measurement = report.measurement, .reportdata = report.report_data};
+    return RATLSAttestationReport{
+        .measurement = report.measurement, .reportdata = report.report_data, .host_data = report.host_data};
   }
 
  private:
