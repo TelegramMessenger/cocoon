@@ -175,6 +175,33 @@ td::Status check_tcb(ProductName product, const VCEKCertificate &vcek, const Att
 
 }  // namespace
 
+td::Result<td::uint64> min_reported_tcb(ProductName product, const AttestationReport &report) {
+  if (product == ProductName::Siena) {
+    product = ProductName::Genoa;  // Siena/Bergamo use the Genoa VCEK product name and TCB minimums
+  }
+  const auto min = min_tcb_for(product);
+  if (!min) {
+    return td::Status::Error(PSTRING() << "No minimum SEV-SNP TCB configured for " << product);
+  }
+  TRY_RESULT(ucode_min, microcode_min_for(report));
+
+  TCBVersionCastDevice tcb;
+  tcb.as_uint64 = 0;
+  if (product == ProductName::Turin) {
+    tcb.as_v1.fmc = static_cast<td::uint64>(min->fmc);
+    tcb.as_v1.boot_loader = static_cast<td::uint64>(min->boot_loader);
+    tcb.as_v1.tee = static_cast<td::uint64>(min->tee);
+    tcb.as_v1.snp = static_cast<td::uint64>(min->snp);
+    tcb.as_v1.microcode = static_cast<td::uint64>(ucode_min->microcode);
+  } else {
+    tcb.as_v0.boot_loader = static_cast<td::uint64>(min->boot_loader);
+    tcb.as_v0.tee = static_cast<td::uint64>(min->tee);
+    tcb.as_v0.snp = static_cast<td::uint64>(min->snp);
+    tcb.as_v0.microcode = static_cast<td::uint64>(ucode_min->microcode);
+  }
+  return tcb.as_uint64;
+}
+
 td::Result<RATLSVerifier> RATLSVerifier::make(td::actor::Scheduler *scheduler, const Config &config) {
   TRY_RESULT(trust_chain_manager, TrustChainManager::make(scheduler, config.PKI_ROOT_DIR));
 

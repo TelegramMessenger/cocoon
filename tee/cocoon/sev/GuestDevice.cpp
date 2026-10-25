@@ -140,17 +140,25 @@ td::Result<std::pair<AttestationReport, std::vector<GuestDevice::CertTableEntry>
   return std::make_pair(resp.msg_report_rsp.report, std::move(cert_table));
 }
 
-td::Result<td::UInt256> GuestDevice::get_derived_key(td::Slice name) const {
+td::Result<td::UInt256> GuestDevice::get_derived_key(td::Slice name, td::uint64 tcb_version) const {
   snp_derived_key_req req = {};
 
-  req.root_key_select = 0;
+  req.root_key_select = 0;  // VCEK (chip-unique)
   GuestFieldSelect gfs = {};
+  // Bind the sealing key to:
+  //  - GUEST_POLICY: a guest relaunched with DEBUG=1 / MIGRATE_MA=1 (same measurement) gets a different key;
+  //  - MEASUREMENT and IMAGE_ID: the launched image;
+  //  - TCB_VERSION: the minimum acceptable TCB; firmware/microcode below it cannot derive the key, while any
+  //    later firmware can, so the key survives normal updates and changes only when the minimum is raised.
+  gfs.guest_policy = 1;
   gfs.image_id = 1;
   gfs.measurement = 1;
+  gfs.tcb_version = 1;
   GuestFieldSelectCastDevice cast_device;
   cast_device.as_guest_field_select = gfs;
   req.guest_field_select = cast_device.as_uint64;
   req.vmpl = 1;
+  req.tcb_version = tcb_version;
 
   snp_derived_key_resp resp;
   TRY_STATUS(do_snp_guest_ioctl(fd_.get(), SNP_GET_DERIVED_KEY, req, &resp));

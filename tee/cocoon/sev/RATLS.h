@@ -52,6 +52,10 @@ td::StringBuilder &operator<<(td::StringBuilder &sb, const RATLSAttestationRepor
 
 td::UInt256 image_hash(const RATLSAttestationReport &report);
 
+// Raw TCB_VERSION encoding the minimum acceptable TCB (min_tcb_for + per-variant microcode) for the CPU that
+// produced `report`. Used to bind sealing keys to the same minimum the RA-TLS verifier enforces.
+td::Result<td::uint64> min_reported_tcb(ProductName product, const AttestationReport &report);
+
 struct RATLSExtensions {
   std::optional<std::string> report_data;
   std::optional<std::string> attestation_report;

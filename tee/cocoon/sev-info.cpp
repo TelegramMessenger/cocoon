@@ -256,7 +256,10 @@ int main(int argc, char **argv) {
     // spec (different HOST_DATA) gets different sealed keys. HOST_DATA comes from the firmware-signed report.
     TRY_RESULT(self_report, guest_device.get_report(td::UInt512::zero()));
     auto bound_key_name = PSTRING() << key_name << ":host_data=" << td::hex_encode(self_report.host_data.as_slice());
-    TRY_RESULT (key, guest_device.get_derived_key (bound_key_name));
+    // Bind to the same minimum TCB the RA-TLS verifier enforces; fails (and so stops boot) on firmware below it.
+    TRY_RESULT(product, sev::product_name_from_this_cpu());
+    TRY_RESULT(min_tcb, sev::min_reported_tcb(product, self_report));
+    TRY_RESULT (key, guest_device.get_derived_key (bound_key_name, min_tcb));
     TRY_STATUS(td::atomic_write_file(path.str(), key.as_slice()));
 
     // Output the derived key hash to stdout for script consumption
