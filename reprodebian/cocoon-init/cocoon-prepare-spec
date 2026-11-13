@@ -76,8 +76,16 @@ $G_SRC checkout-index --prefix="$SPEC/" -a
 
 # Copy NONHASHABLE directory as-is if it exists (not part of hash calculation)
 if [ -d "$SRC/$NONHASHABLE" ]; then
+  # NONHASHABLE is supplied by the host and is not measured. Accept only regular files and directories: a symlink
+  # (e.g. runtime.vars -> /etc/tee/sealed.key) would make later root readers open an arbitrary guest file.
+  [ -L "$SRC/$NONHASHABLE" ] && { echo "ERR: $NONHASHABLE must not be a symlink" >&2; exit 2; }
   mkdir -p "$SPEC/$NONHASHABLE"
   cp -R "$SRC/$NONHASHABLE/." "$SPEC/$NONHASHABLE/"
+  # Check the copy, not the source: the host can change the source between a check and the copy.
+  if find "$SPEC/$NONHASHABLE" ! -type f ! -type d -print -quit | grep -q .; then
+    echo "ERR: $NONHASHABLE contains symlinks or special files" >&2
+    exit 2
+  fi
   [ "$DEBUG" = "1" ] && echo "DEBUG: Copied $(find "$SPEC/$NONHASHABLE" -type f | wc -l) files from $NONHASHABLE directory" >&2
 elif [ "$DEBUG" = "1" ]; then
   echo "DEBUG: No $NONHASHABLE directory found in source" >&2

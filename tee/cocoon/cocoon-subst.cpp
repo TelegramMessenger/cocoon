@@ -20,14 +20,18 @@ std::map<std::string, std::string> load_vars(const char* filename) {
     std::exit(1);
   }
 
+  // Errors report the line number only, never the content: stderr may reach the host-visible console, and the
+  // vars file is host-supplied, so it must not be usable to echo back the content of another file.
   std::string line;
+  size_t line_no = 0;
   while (std::getline(vf, line)) {
+    line_no++;
     if (line.empty() || line[0] == '#') {
       continue;
     }
     auto pos = line.find('=');
     if (pos == std::string::npos) {
-      std::cerr << "ERROR: Invalid line in vars file: " << line << std::endl;
+      std::cerr << "ERROR: Invalid line " << line_no << " in vars file: " << filename << std::endl;
       std::exit(1);
     }
 
@@ -39,7 +43,7 @@ std::map<std::string, std::string> load_vars(const char* filename) {
       valid_key &= is_word_char(c);
     }
     if (!valid_key) {
-      std::cerr << "ERROR: Invalid variable name: " << key << std::endl;
+      std::cerr << "ERROR: Invalid variable name at line " << line_no << " in vars file: " << filename << std::endl;
       std::exit(1);
     }
 
@@ -48,7 +52,7 @@ std::map<std::string, std::string> load_vars(const char* filename) {
       valid_value &= is_safe_char(c);
     }
     if (!valid_value) {
-      std::cerr << "ERROR: Invalid variable value: " << value << std::endl;
+      std::cerr << "ERROR: Invalid variable value at line " << line_no << " in vars file: " << filename << std::endl;
       std::exit(1);
     }
 
