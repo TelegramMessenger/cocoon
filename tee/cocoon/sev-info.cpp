@@ -73,10 +73,11 @@ int main(int argc, char **argv) {
 
         TRY_RESULT(product_name, sev::product_name_from_this_cpu());
         if (3 <= report.version) {
-          TRY_RESULT_ASSIGN(product_name, sev::product_name_from_cpu(report.cpuid_fam_id, report.cpuid_mod_id));
+          TRY_RESULT_ASSIGN(product_name, sev::product_name_from_cpu(report.cpuid_fam_id, report.cpuid_mod_id >> 4));
         }
 
-        sev::TCBVersionCastDevice tcb_version = {.as_uint64 = report.current_tcb};
+        // The report is signed by the VCEK derived for REPORTED_TCB, which may lag CURRENT_TCB.
+        sev::TCBVersionCastDevice tcb_version = {.as_uint64 = report.reported_tcb};
         if (product_name == sev::ProductName::Turin) {
           LOG(INFO) << "URL: "
                     << sev::make_kds_url_vcek(product_name, make_kds_hwID(product_name, report), tcb_version.as_v1);
