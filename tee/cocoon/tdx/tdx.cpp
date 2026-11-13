@@ -707,7 +707,9 @@ td::Result<std::pair<TdxAttestationData, td::UInt384>> tdx_validate_quote(const 
         attributes_status = check_td_attributes(body.body10);
         tdx_attestation_data = from_body(body);
       },
-      [&](const SgxQuoteBody &body) { LOG(FATAL) << "TDX report expected while SGX found"; }));
+      [&](const SgxQuoteBody &body) {
+        attributes_status = td::Status::Error("TDX quote expected, SGX quote found");
+      }));
   TRY_STATUS(std::move(attributes_status));
 
   TRY_RESULT(supplemental, to<sgx_ql_qv_supplemental_t>(td::Slice(&supplemental_data[0], supplemental_data.size())))
