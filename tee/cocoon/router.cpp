@@ -75,7 +75,7 @@ std::map<std::string, cocoon::RATLSPolicyRef, std::less<>> create_policies_from_
       ratls = cocoon::RATLSInterface::make(scheduler, true, config).move_as_ok();
     } else if (policy_config.type == "tee") {
       ratls = cocoon::RATLSInterface::add_cache(cocoon::RATLSInterface::make(scheduler, false, config).move_as_ok(),
-                                                std::move(attestation_cache))
+                                                attestation_cache)
                   .move_as_ok();
     } else {
       LOG(WARNING) << "Unknown policy type: " << policy_config.type << ", using 'any'";
