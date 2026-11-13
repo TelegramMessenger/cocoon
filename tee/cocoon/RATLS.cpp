@@ -36,7 +36,11 @@ class DefaultPolicy : public RATLSPolicy {
   }
 
   td::Result<RATLSAttestationReport> validate(const tde2e_core::PublicKey &public_key) const override {
-    // This is the special case when no expected extensions are present by client side
+    // This is the special case when no expected extensions are present by client side.
+    // Only the "any" policy (no ratls interface) may accept a certificate without attestation.
+    if (ratls_) {
+      return td::Status::Error("Attestation required but the certificate has no attestation extensions");
+    }
     if (config_.tdx_config.allowed_image_hashes.empty() && config_.sev_config.allowed_image_hashes.empty()) {
       // Just treat at tdx attestation report
       return tdx::RATLSAttestationReport{};
