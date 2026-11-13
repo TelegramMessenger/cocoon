@@ -203,6 +203,9 @@ int main(int argc, char **argv) {
     // Propagate the result: a failed verification must make sev-info exit non-zero (cocoon-init-sev runs under
     // set -e and relies on it), not just log it.
     TRY_STATUS(cert.verify_report(*ap, user_claims));
+    TRY_RESULT(product_name_and_stepping, cert.productName());
+    TRY_RESULT(product_name, sev::product_name_from_name_and_stepping(product_name_and_stepping));
+    TRY_STATUS(sev::check_report_policy_and_tcb(product_name, cert, *ap));
     LOG(INFO) << "Report successfully verified";
 
     return td::Status::OK();
