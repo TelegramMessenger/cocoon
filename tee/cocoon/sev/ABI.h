@@ -40,19 +40,19 @@ td::StringBuilder &operator<<(td::StringBuilder &sb, const ECDSAP384PublicKey &p
 
 // Chapter 4.3 Guest Policy
 struct GuestPolicy {
-  td::uint64 reserved_must_be_zero : 38;
-  td::uint64 page_swap_disable : 1;
-  td::uint64 ciphertext_hiding_dram : 1;
-  td::uint64 rapl_dis : 1;
-  td::uint64 mem_aes_256_xts : 1;
-  td::uint64 cxl_allow : 1;
-  td::uint64 single_socket : 1;
-  td::uint64 debug : 1;
-  td::uint64 migrate_ma : 1;
-  td::uint64 reserved_must_be_one : 1;
-  td::uint64 smt : 1;
-  td::uint64 abi_major : 8;
   td::uint64 abi_minor : 8;
+  td::uint64 abi_major : 8;
+  td::uint64 smt : 1;
+  td::uint64 reserved_must_be_one : 1;
+  td::uint64 migrate_ma : 1;
+  td::uint64 debug : 1;
+  td::uint64 single_socket : 1;
+  td::uint64 cxl_allow : 1;
+  td::uint64 mem_aes_256_xts : 1;
+  td::uint64 rapl_dis : 1;
+  td::uint64 ciphertext_hiding_dram : 1;
+  td::uint64 page_swap_disable : 1;
+  td::uint64 reserved_must_be_zero : 38;
 };
 static_assert(sizeof(GuestPolicy) == sizeof(td::uint64));
 td::StringBuilder &operator<<(td::StringBuilder &sb, GuestPolicy guest_policy);
@@ -63,10 +63,6 @@ union GuestPolicyCastDevice {
 };
 static_assert(sizeof(GuestPolicyCastDevice) == sizeof(GuestPolicy));
 
-// MSG_KEY_REQ GUEST_FIELD_SELECT, least-significant bit first (SEV-SNP Firmware ABI): bit 0 GUEST_POLICY,
-// 1 IMAGE_ID, 2 FAMILY_ID, 3 MEASUREMENT, 4 GUEST_SVN, 5 TCB_VERSION, 6 LAUNCH_MIT_VECTOR (message version 2).
-// The previous declaration listed them in reverse order, so "image_id" actually selected TCB_VERSION and
-// "guest_policy" was never reachable.
 struct GuestFieldSelect {
   td::uint64 guest_policy : 1;
   td::uint64 image_id : 1;
@@ -86,15 +82,15 @@ union GuestFieldSelectCastDevice {
 static_assert(sizeof(GuestFieldSelectCastDevice) == sizeof(GuestFieldSelect));
 
 struct PlatformInfo {
-  td::uint64 reserved : 56;
-  td::uint64 tio_en : 1;
-  td::uint64 reserved2 : 1;
-  td::uint64 alias_check_complete : 1;
-  td::uint64 ciphertext_hiding_dram_en : 1;
-  td::uint64 rapl_dis : 1;
-  td::uint64 ecc_en : 1;
-  td::uint64 tsme_en : 1;
   td::uint64 smt_en : 1;
+  td::uint64 tsme_en : 1;
+  td::uint64 ecc_en : 1;
+  td::uint64 rapl_dis : 1;
+  td::uint64 ciphertext_hiding_dram_en : 1;
+  td::uint64 alias_check_complete : 1;
+  td::uint64 reserved2 : 1;
+  td::uint64 tio_en : 1;
+  td::uint64 reserved : 56;
 };
 static_assert(sizeof(PlatformInfo) == sizeof(td::uint64));
 td::StringBuilder &operator<<(td::StringBuilder &sb, PlatformInfo platform_info);
@@ -147,10 +143,10 @@ struct AttestationReport {
   td::uint64 current_tcb;
   PlatformInfo platform_info;
 
-  td::uint32 reserved_must_be_zero_0 : 27;
-  td::uint32 signing_key : 3;
-  td::uint32 mask_chip_key : 1;
   td::uint32 author_key_en : 1;
+  td::uint32 mask_chip_key : 1;
+  td::uint32 signing_key : 3;
+  td::uint32 reserved_must_be_zero_0 : 27;
 
   td::uint32 reserved_must_be_zero_1;
   td::UInt512 report_data;
