@@ -32,7 +32,7 @@ cp "$SRCDIR/cocoon/build-reprodebian/tee/cocoon/tdx/sgx-enclave/enclave.signed.s
 mkdir -p "$DESTDIR/usr/share/cocoon"
 cp "$SRCDIR/cocoon/build-reprodebian/tee/cocoon/tdx/sgx-enclave/mr_enclave.txt" "$DESTDIR/usr/share/cocoon/"
 
-for binary in cocoon-init{,-tdx,-sev,-common} cocoon-prepare-spec cocoon-render-config cocoon-render-ton-config cocoon-sync-time gen-cert-synced; do
+for binary in cocoon-init{,-tdx,-sev,-common} cocoon-prepare-spec cocoon-render-config cocoon-render-ton-config cocoon-sync-time gen-cert-synced sev-pki-update; do
   cp "$SRCDIR/cocoon-init/$binary" "$DESTDIR/usr/bin/$binary"
 done
 
