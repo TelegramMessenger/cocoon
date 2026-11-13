@@ -56,6 +56,9 @@ td::UInt256 image_hash(const RATLSAttestationReport &report);
 // produced `report`. Used to bind sealing keys to the same minimum the RA-TLS verifier enforces.
 td::Result<td::uint64> min_reported_tcb(ProductName product, const AttestationReport &report);
 
+td::Status check_report_policy_and_tcb(ProductName product, const VCEKCertificate &vcek,
+                                       const AttestationReport &report);
+
 struct RATLSExtensions {
   std::optional<std::string> report_data;
   std::optional<std::string> attestation_report;

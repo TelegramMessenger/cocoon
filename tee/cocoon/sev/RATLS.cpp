@@ -170,10 +170,35 @@ td::Status check_tcb(ProductName product, const VCEKCertificate &vcek, const Att
                                        << ucode_min->name << " (CVE-2024-56161)");
   }
 
+  TCBVersionCastDevice committed;
+  committed.as_uint64 = report.commited_tcb;
+  const long com_fmc = has_fmc ? static_cast<long>(committed.as_v1.fmc) : 0;
+  const long com_bl =
+      has_fmc ? static_cast<long>(committed.as_v1.boot_loader) : static_cast<long>(committed.as_v0.boot_loader);
+  const long com_tee = has_fmc ? static_cast<long>(committed.as_v1.tee) : static_cast<long>(committed.as_v0.tee);
+  const long com_snp = has_fmc ? static_cast<long>(committed.as_v1.snp) : static_cast<long>(committed.as_v0.snp);
+  const long com_ucode =
+      has_fmc ? static_cast<long>(committed.as_v1.microcode) : static_cast<long>(committed.as_v0.microcode);
+  if ((has_fmc && com_fmc < min->fmc) || com_bl < min->boot_loader || com_tee < min->tee || com_snp < min->snp ||
+      com_ucode < ucode_min->microcode) {
+    return td::Status::Error(PSTRING() << "SEV-SNP COMMITTED_TCB below minimum for " << product
+                                       << ": fmc/bl/tee/snp/ucode=" << com_fmc << "/" << com_bl << "/" << com_tee
+                                       << "/" << com_snp << "/" << com_ucode << " min=" << min->fmc << "/"
+                                       << min->boot_loader << "/" << min->tee << "/" << min->snp << "/"
+                                       << ucode_min->microcode);
+  }
+
   return td::Status::OK();
 }
 
 }  // namespace
+
+td::Status check_report_policy_and_tcb(ProductName product, const VCEKCertificate &vcek,
+                                       const AttestationReport &report) {
+  TRY_STATUS(check_guest_policy(report.policy));
+  TRY_STATUS(check_tcb(product, vcek, report));
+  return td::Status::OK();
+}
 
 td::Result<td::uint64> min_reported_tcb(ProductName product, const AttestationReport &report) {
   if (product == ProductName::Siena) {
@@ -251,8 +276,7 @@ td::Result<RATLSAttestationReport> RATLSVerifier::verify(const td::UInt512 &user
   // The guest policy is covered by the report signature but is NOT part of MEASUREMENT, so the official
   // image launched with a weaker policy yields an identical measurement. Enforce it explicitly; this must
   // happen only after the signature has been verified.
-  TRY_STATUS(check_guest_policy(attestation_report->policy));
-  TRY_STATUS(check_tcb(product_name, vcek, *attestation_report));
+  TRY_STATUS(check_report_policy_and_tcb(product_name, vcek, *attestation_report));
 
   // HOST_DATA is part of the signed report and is folded into image_hash(), so the allowlisted SEV image hash
   // pins (launch measurement, spec tree hash) just like the TDX image hash pins MRTD + RTMR3.
