@@ -86,9 +86,10 @@ spec_hash=$(prepare_spec)
 echo "Specification prepared successfully"
 echo "Spec hash: $spec_hash"
 
-make_seal_keys
-# Add spec hash to attestation log and extend RTMR3
+# Add spec hash to attestation log and extend RTMR3. This must happen before make_seal_keys: the sealing enclave
+# derives keys from the TD report, so RTMR3 has to contain the spec hash for the keys to depend on the spec.
 attest_log "cocoon:spec.tree=$spec_hash"
+make_seal_keys
 
 echo "Spec preparation completed, configs will be rendered by init scripts"
 
