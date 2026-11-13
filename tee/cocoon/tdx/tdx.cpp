@@ -659,6 +659,12 @@ td::Result<std::pair<SgxAttestationData, td::UInt384>> sgx_validate_quote(const 
   LOG(INFO) << "Extracting data from quote (" << quote.raw_quote.size() << ")";
   TRY_RESULT(quote_body, tdx_quote_to_body(quote.raw_quote));
   const SgxQuoteBody &sgx_quote_body = quote_body.get<const SgxQuoteBody &>();
+  // ATTRIBUTES is 8 bytes of little-endian flags followed by 8 bytes of XFRM; flags bit 1 is DEBUG. ATTRIBUTES is
+  // not part of MRENCLAVE, so the same enclave started in debug mode (host can read its memory) has an identical
+  // measurement.
+  if ((sgx_quote_body.attributes[0] & 0x2) != 0) {
+    return td::Status::Error("SGX enclave is in debug mode (ATTRIBUTES.DEBUG=1)");
+  }
   auto sgx_attestation_data = from_body(sgx_quote_body);
   TRY_RESULT(supplemental, to<sgx_ql_qv_supplemental_t>(td::Slice(&supplemental_data[0], supplemental_data.size())))
   td::UInt384 root_key_id = td::as<td::UInt384>(supplemental.root_key_id);
