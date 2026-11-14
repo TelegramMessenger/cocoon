@@ -244,6 +244,9 @@ bool should_encrypt_field(td::Slice name) {
 }
 
 static td::Result<std::string> decrypt_string(td::Slice S, td::Slice secret) {
+  if (S.size() < 4) {
+    return td::Status::Error(ton::ErrorCode::protoviolation, "encrypted string is too short");
+  }
   auto encryption_type = S.copy().truncate(4);
   S.remove_prefix(4);
 
@@ -307,8 +310,23 @@ static td::Status encrypt_all_strings(nlohmann::json &b, td::Slice shared_secret
 }
 
 static td::Result<nlohmann::json> parse_json(td::Slice S) {
-  auto b = nlohmann::json::parse(S.begin(), S.end(), nullptr, false, false);
+  // Limit nesting: serializing or walking the document later is recursive, so a deeply nested value such as
+  // "[[[[...]]]]" would overflow the stack.
+  static constexpr int kMaxJsonDepth = 100;
+  bool too_deep = false;
+  auto b = nlohmann::json::parse(
+      S.begin(), S.end(),
+      [&](int depth, nlohmann::json::parse_event_t, nlohmann::json &) {
+        if (depth > kMaxJsonDepth) {
+          too_deep = true;
+        }
+        return !too_deep;
+      },
+      false, false);
 
+  if (too_deep) {
+    return td::Status::Error(ton::ErrorCode::protoviolation, "json is nested too deeply");
+  }
   if (b.is_discarded()) {
     return td::Status::Error(ton::ErrorCode::protoviolation, "expected json object");
   }
@@ -1319,6 +1337,10 @@ td::Result<td::Bits256> parse_bits256_from_json(td::Slice val) {
     res.as_slice().copy_from(v);
   } else if (val.size() == 44) {
     TRY_RESULT(v, td::base64_decode(val));
+    // 44 characters decode to 32 bytes only with padding; without it they give 33.
+    if (v.size() != 32) {
+      return td::Status::Error(ton::ErrorCode::protoviolation, "public_key bad length");
+    }
     res.as_slice().copy_from(v);
   } else {
     return td::Status::Error(ton::ErrorCode::protoviolation, "public_key bad length");

@@ -57,7 +57,13 @@ class HttpClientSession : public std::enable_shared_from_this<HttpClientSession>
     req_.set(http::field::host, PSTRING() << addr_.get_ip_str());
     req_.set(http::field::user_agent, "cocoon-worker");
     for (auto &h : headers_) {
-      req_.set(h.first, h.second);
+      // Headers come from the client's request. Beast throws std::length_error for a name or value it cannot
+      // store (about 64KB), which would otherwise terminate the process; drop such a header instead.
+      try {
+        req_.set(h.first, h.second);
+      } catch (const std::exception &e) {
+        LOG(WARNING) << "http client: dropping header: " << e.what();
+      }
     }
 
     parser_.body_limit((std::numeric_limits<std::uint64_t>::max)());
