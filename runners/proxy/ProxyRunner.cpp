@@ -1487,6 +1487,12 @@ void ProxyRunner::forward_query(TcpClient::ConnectionId client_connection_id,
     stats_->requests_rejected++;
   };
 
+  // Both are signed on the wire and come from a client that is not attested. A negative value would make the
+  // reservation below negative, which passes the balance check and inflates the client's available tokens.
+  if (req->max_tokens_ < 0 || req->max_coefficient_ < 0) {
+    return fail(td::Status::Error(ton::ErrorCode::protoviolation, "max_tokens and max_coefficient must not be negative"));
+  }
+
   if (client->tokens_available() < req->max_tokens_) {
     return fail(td::Status::Error(
         ton::ErrorCode::error,

@@ -148,7 +148,7 @@ class ProxyClientInfo : public std::enable_shared_from_this<ProxyClientInfo> {
   }
 
   bool reserve(td::int64 tokens) {
-    if (tokens <= tokens_available()) {
+    if (tokens >= 0 && tokens <= tokens_available()) {
       tokens_reserved_ += tokens;
       return true;
     } else {
