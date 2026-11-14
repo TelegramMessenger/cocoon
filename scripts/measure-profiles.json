@@ -1,0 +1,12 @@
+{
+  "nodes": [
+    {"type": "worker", "gpu": true},
+    {"type": "proxy", "gpu": false},
+    {"type": "key-manager", "gpu": false}
+  ],
+  "sev": [
+    {"cpu": "milan", "cpu_signature": "0x00a00f11", "sev_features": "0x1"},
+    {"cpu": "genoa", "cpu_signature": "0x00a10f11", "sev_features": "0x1"},
+    {"cpu": "turin", "cpu_signature": "0x00b00f21", "sev_features": "0x1"}
+  ]
+}

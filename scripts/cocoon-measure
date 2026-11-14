@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# cocoon-measure - compute TEE image hashes of a built image offline, without launching a VM
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def load_cocoon_launch():
+    loader = importlib.machinery.SourceFileLoader('cocoon_launch', str(SCRIPT_DIR / 'cocoon-launch'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    sys.modules[loader.name] = module
+    loader.exec_module(module)
+    return module
+
+
+launch = load_cocoon_launch()
+
+NODE_TYPES = ('worker', 'proxy', 'key-manager')
+
+
+def check_fields(what: str, obj, fields: dict):
+    if not isinstance(obj, dict) or set(obj) != set(fields):
+        sys.exit(f'ERROR: {what} must have exactly the fields {sorted(fields)}: {obj!r}')
+    for name, kind in fields.items():
+        if type(obj[name]) is not kind:
+            sys.exit(f'ERROR: {what}: {name} must be {kind.__name__}: {obj!r}')
+
+
+def load_profiles(path: Path) -> dict:
+    profiles = json.loads(path.read_text())
+    check_fields('profiles', profiles, {'nodes': list, 'sev': list})
+    for node in profiles['nodes']:
+        check_fields('node', node, {'type': str, 'gpu': bool})
+        if node['type'] not in NODE_TYPES:
+            sys.exit(f'ERROR: node type must be one of {NODE_TYPES}: {node!r}')
+    for host in profiles['sev']:
+        check_fields('sev host', host, {'cpu': str, 'cpu_signature': str, 'sev_features': str})
+    return profiles
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def spec_hash(node_type: str) -> str:
+    with tempfile.TemporaryDirectory(prefix='cocoon-measure-') as tmp:
+        dest = str(Path(tmp) / 'spec')
+        launch.prepare_measured_spec(launch.default_spec_dir(node_type), dest, launch.default_ton_config_base(), False)
+        return launch.spec_tree_hash(dest)
+
+
+def sev_measure(sev_info: Path, request: dict) -> dict:
+    with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
+        json.dump(request, f)
+        f.flush()
+        result = subprocess.run([str(sev_info), '--measure', f.name], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+    if result.returncode != 0:
+        sys.exit(f'ERROR: {sev_info} --measure failed for {request!r}:\n{result.stderr}')
+    return json.loads(result.stdout)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Compute TEE image hashes of a built image for every launch profile')
+    parser.add_argument('--image-dir', required=True, help='Directory with OVMF, kernel, initrd and cmdline')
+    parser.add_argument('--test', action='store_true', help='Image is launched in test mode (cocoon-launch --test)')
+    parser.add_argument('--profiles', default=str(SCRIPT_DIR / 'measure-profiles.json'), help='Launch profiles')
+    parser.add_argument('--sev-info', help='sev-info binary (default: <image-dir>/host-bin/sev-info)')
+    parser.add_argument('-o', '--output', required=True, help='Where to write the list of hashes (JSON)')
+    args = parser.parse_args()
+
+    image_dir = Path(args.image_dir)
+    sev_info = Path(args.sev_info) if args.sev_info else image_dir / 'host-bin/sev-info'
+    files = {name: image_dir / name for name in ('OVMF.amdsev.fd', 'image.vmlinuz', 'image.initrd', 'image.cmdline')}
+    for path in (*files.values(), sev_info):
+        if not path.is_file():
+            sys.exit(f'ERROR: not found: {path}')
+    profiles = load_profiles(Path(args.profiles))
+
+    hashes = []
+    for node in profiles['nodes']:
+        cmdline = launch.kernel_cmdline(str(image_dir), args.test, False, node['gpu'])
+        host_data = spec_hash(node['type'])
+        for host in profiles['sev']:
+            result = sev_measure(sev_info, {
+                'ovmf': str(files['OVMF.amdsev.fd']),
+                'kernel': str(files['image.vmlinuz']),
+                'initrd': str(files['image.initrd']),
+                'cmdline': cmdline,
+                'vcpus': launch.QEMU_VCPUS,
+                'cpu_signature': host['cpu_signature'],
+                'sev_features': host['sev_features'],
+                'host_data': host_data,
+            })
+            hashes.append({'tee': 'sev', 'node': node, 'host': host, 'vcpus': launch.QEMU_VCPUS, 'cmdline': cmdline,
+                           **result})
+
+    output = {'files': {name: sha256_file(path) for name, path in files.items()}, 'hashes': hashes}
+    Path(args.output).write_text(json.dumps(output, indent=2) + '\n')
+
+    for entry in hashes:
+        node, host = entry['node'], entry['host']
+        print(f"{entry['tee']}@{entry['image_hash']}  {node['type']}{' gpu' if node['gpu'] else ''} {host['cpu']}")
+    print(f'Written {len(hashes)} hashes to {args.output}')
+
+
+if __name__ == '__main__':
+    main()

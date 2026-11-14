@@ -2,6 +2,7 @@
 
 #include "tee/cocoon/sev/ABI.h"
 #include "tee/cocoon/sev/GuestDevice.h"
+#include "tee/cocoon/sev/Measure.h"
 #include "tee/cocoon/sev/OVMF.h"
 #include "tee/cocoon/sev/PKI.h"
 #include "tee/cocoon/sev/RATLS.h"
@@ -9,8 +10,76 @@
 #include "tee/cocoon/sev/UUID.h"
 #include "tee/cocoon/sev/VMSA.h"
 
+#include "td/utils/JsonBuilder.h"
 #include "td/utils/filesystem.h"
 #include "td/utils/misc.h"
+
+#include <cstdio>
+#include <set>
+
+namespace {
+
+struct MeasureRequest {
+  sev::LaunchParams params;
+  td::UInt256 host_data;
+};
+
+td::Result<MeasureRequest> parse_measure_request(td::Slice path) {
+  TRY_RESULT(content, td::read_file_str(path.str()));
+  TRY_RESULT(json, td::json_decode(content));
+  if (json.type() != td::JsonValue::Type::Object) {
+    return td::Status::Error("measure request must be a JSON object");
+  }
+  auto &obj = json.get_object();
+
+  static const std::set<std::string> known_fields{"ovmf",  "kernel",        "initrd",       "cmdline",
+                                                  "vcpus", "cpu_signature", "sev_features", "host_data"};
+  td::Status status;
+  obj.foreach([&](td::Slice name, const td::JsonValue &) {
+    if (status.is_ok() && !known_fields.count(name.str())) {
+      status = td::Status::Error(PSTRING() << "unknown field in measure request: " << name);
+    }
+  });
+  TRY_STATUS(std::move(status));
+
+  auto get_hex = [&](td::Slice name, size_t max_digits) -> td::Result<td::uint64> {
+    TRY_RESULT(str, obj.get_required_string_field(name));
+    auto digits = td::Slice(str);
+    if (!td::begins_with(digits, "0x") || digits.size() == 2 || digits.size() > 2 + max_digits) {
+      return td::Status::Error(PSTRING() << name << " must be 0x followed by 1.." << max_digits << " hex digits");
+    }
+    auto r_value = td::hex_to_integer_safe<td::uint64>(digits.substr(2));
+    if (r_value.is_error()) {
+      return td::Status::Error(PSTRING() << name << " is not a hex number: " << str);
+    }
+    return r_value.move_as_ok();
+  };
+
+  MeasureRequest request;
+  TRY_RESULT_ASSIGN(request.params.ovmf_path, obj.get_required_string_field("ovmf"));
+  TRY_RESULT_ASSIGN(request.params.kernel_path, obj.get_required_string_field("kernel"));
+  TRY_RESULT_ASSIGN(request.params.initrd_path, obj.get_required_string_field("initrd"));
+  TRY_RESULT_ASSIGN(request.params.cmdline, obj.get_required_string_field("cmdline"));
+  TRY_RESULT(vcpus, obj.get_required_int_field("vcpus"));
+  if (vcpus <= 0) {
+    return td::Status::Error("vcpus must be positive");
+  }
+  request.params.vcpus = static_cast<td::uint32>(vcpus);
+  TRY_RESULT(cpu_signature, get_hex("cpu_signature", 8));
+  request.params.cpu_signature = static_cast<td::uint32>(cpu_signature);
+  TRY_RESULT_ASSIGN(request.params.sev_features, get_hex("sev_features", 16));
+
+  TRY_RESULT(host_data_hex, obj.get_required_string_field("host_data"));
+  TRY_RESULT(host_data, td::hex_decode(host_data_hex));
+  if (host_data.size() != sizeof(td::UInt256)) {
+    return td::Status::Error(PSTRING() << "host_data must be 32 bytes in hex, got " << host_data.size() << " bytes");
+  }
+  request.host_data.as_mutable_slice().copy_from(host_data);
+
+  return request;
+}
+
+}  // namespace
 
 int main(int argc, char **argv) {
   SET_VERBOSITY_LEVEL(VERBOSITY_NAME(DEBUG));
@@ -231,6 +300,28 @@ int main(int argc, char **argv) {
 
     return td::Status::OK();
   });
+
+  option_parser.add_checked_option(
+      0, "measure",
+      "Compute MEASUREMENT and image hash offline, without launching a VM; takes a JSON file with: ovmf, kernel, "
+      "initrd (paths), cmdline, vcpus, cpu_signature and sev_features (0x-prefixed hex), host_data (hex)",
+      [&](td::Slice path) {
+        TRY_RESULT(request, parse_measure_request(path));
+        TRY_RESULT(measurement, sev::launch_measurement(request.params));
+
+        sev::RATLSAttestationReport report;
+        report.measurement = measurement;
+        report.reportdata = td::UInt512::zero();
+        report.host_data = request.host_data;
+        auto image_hash = sev::image_hash(report);
+
+        std::printf("{\"measurement\":\"%s\",\"host_data\":\"%s\",\"image_hash\":\"%s\"}\n",
+                    td::hex_encode(report.measurement.as_slice()).c_str(),
+                    td::hex_encode(report.host_data.as_slice()).c_str(),
+                    td::hex_encode(image_hash.as_slice()).c_str());
+
+        return td::Status::OK();
+      });
 
   option_parser.add_checked_option(
       0, "check-host-data", "Fail unless HOST_DATA in this guest's attestation report equals <hex32>",

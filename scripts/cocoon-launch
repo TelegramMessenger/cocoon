@@ -244,6 +244,27 @@ def qemu_confidential_guest_support(cpu_vendor : CPUVendor) -> str:
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
+QEMU_VCPUS = 32
+
+
+def default_spec_dir(node_type: str) -> str:
+    return str(Path(__file__).parent.parent / 'spec' / f'spec-{node_type}')
+
+
+def default_ton_config_base() -> str:
+    return str(Path(__file__).parent.parent / 'spec/mainnet-base-ton-config.json')
+
+
+def kernel_cmdline(image_dir: str, test: bool, fake_ton: bool, gpu: bool) -> str:
+    cmdline = (Path(image_dir) / 'image.cmdline').read_text().strip()
+    if test:
+        cmdline += ' cocoon_debug'
+    if fake_ton:
+        cmdline += ' cocoon_fake_ton'
+    cmdline += ' cocoon_gpu' if gpu else ' modprobe.blacklist=nvidia'
+    return cmdline
+
+
 def spec_tree_hash(prepared_spec_dir: str) -> str:
     """Spec tree hash exactly as the guest computes it (cocoon-init runs the same cocoon-prepare-spec)."""
     prepare_spec_script = Path(__file__).parent.parent / 'reprodebian/cocoon-init/cocoon-prepare-spec'
@@ -334,7 +355,7 @@ def load_config_from_file(cli_args) -> Config:
     instance = getint('instance', 0)
 
     # Auto-spec
-    spec = cli_args.spec or str(script_dir / 'spec' / f'spec-{node_type}')
+    spec = cli_args.spec or default_spec_dir(node_type)
     fake_ton = getbool('fake_ton', False)
     test = getbool('test', False)
 
@@ -360,8 +381,7 @@ def load_config_from_file(cli_args) -> Config:
         worker_coefficient=get('worker_coefficient', '1000'),
         hf_token=get('hf_token') or os.environ.get('HF_TOKEN'),
         # TON configs
-        ton_config_base=get('ton_config_base',
-                            str(script_dir / 'spec/mainnet-base-ton-config.json')) if not fake_ton else None,
+        ton_config_base=get('ton_config_base', default_ton_config_base()) if not fake_ton else None,
         ton_config=get('ton_config',
                        str(script_dir / 'spec/mainnet-full-ton-config.json')) if not fake_ton else None,
         # Paths
@@ -497,38 +517,22 @@ def print_spec_info(cfg: Config):
     print('=' * 70 + '\n')
 
 
-def prepare_spec(cfg: Config):
-    print(f'Preparing {cfg.node_type}: {cfg.spec_dir}->{cfg.prepared_spec_dir}')
+def prepare_measured_spec(spec_dir: str, dest: str, ton_config_base: str | None, fake_ton: bool):
+    """Everything that goes into the spec tree hash (runtime/ does not)"""
+    if not Path(spec_dir).is_dir():
+        sys.exit(f'ERROR: spec dir not found: {spec_dir}')
 
-    if not Path(cfg.spec_dir).is_dir():
-        sys.exit(f'ERROR: spec dir not found: {cfg.spec_dir}')
+    shutil.copytree(spec_dir, dest)
 
-    dest = cfg.prepared_spec_dir
-    shutil.copytree(cfg.spec_dir, dest)
+    if ton_config_base and Path(ton_config_base).exists():
+        shutil.copy(ton_config_base, f'{dest}/global.config.json')
+    elif not fake_ton:
+        sys.exit(f'ERROR: ton_config_base not found: {ton_config_base}')
 
-    # Apply TON configs
-    if cfg.ton_config_base and Path(cfg.ton_config_base).exists():
-        shutil.copy(cfg.ton_config_base, f'{dest}/global.config.json')
-    elif not cfg.fake_ton:
-        sys.exit(f'ERROR: ton_config_base not found: {cfg.ton_config_base}')
-
-    if cfg.ton_config and Path(cfg.ton_config).exists():
-        os.makedirs(f'{dest}/runtime', exist_ok=True)
-        shutil.copy(cfg.ton_config, f'{dest}/runtime/global.config.json')
-    elif not cfg.fake_ton:
-        sys.exit(f'ERROR: ton_config not found: {cfg.ton_config}')
-
-    # Apply fake-ton mode
-    if cfg.fake_ton:
-        script_dir = Path(__file__).parent.parent
-        fake_ton_dir = script_dir / 'spec/fake-ton'
+    if fake_ton:
+        fake_ton_dir = Path(__file__).parent.parent / 'spec/fake-ton'
 
         shutil.copy(fake_ton_dir / 'fake-ton-config.json', f'{dest}/fake-ton-config.json')
-
-        # Append fake-ton runtime.vars
-        os.makedirs(f'{dest}/runtime', exist_ok=True)
-        with open(f'{dest}/runtime/runtime.vars', 'a') as out:
-            out.write((fake_ton_dir / 'runtime.vars').read_text())
 
         # Inject render line and filter TON config from init
         init_path = Path(dest) / 'init'
@@ -546,6 +550,27 @@ def prepare_spec(cfg: Config):
                     yield line
 
             init_path.write_text('\n'.join(process_init()) + '\n')
+
+    adjust_runner_services(dest, fake_ton)
+
+
+def prepare_spec(cfg: Config):
+    print(f'Preparing {cfg.node_type}: {cfg.spec_dir}->{cfg.prepared_spec_dir}')
+
+    dest = cfg.prepared_spec_dir
+    prepare_measured_spec(cfg.spec_dir, dest, cfg.ton_config_base, cfg.fake_ton)
+
+    if cfg.ton_config and Path(cfg.ton_config).exists():
+        os.makedirs(f'{dest}/runtime', exist_ok=True)
+        shutil.copy(cfg.ton_config, f'{dest}/runtime/global.config.json')
+    elif not cfg.fake_ton:
+        sys.exit(f'ERROR: ton_config not found: {cfg.ton_config}')
+
+    if cfg.fake_ton:
+        fake_ton_dir = Path(__file__).parent.parent / 'spec/fake-ton'
+        os.makedirs(f'{dest}/runtime', exist_ok=True)
+        with open(f'{dest}/runtime/runtime.vars', 'a') as out:
+            out.write((fake_ton_dir / 'runtime.vars').read_text())
 
     # Write runtime vars
     runtime_vars = cfg.get_runtime_vars()
@@ -569,9 +594,6 @@ def prepare_spec(cfg: Config):
             existing_lines.append(f'{k}={v}')
 
         var_file.write_text('\n'.join(existing_lines) + '\n')
-
-    # Adjust service files for fake-ton mode
-    adjust_runner_services(dest, cfg.fake_ton)
 
 
 def render_configs_local(cfg: Config):
@@ -676,14 +698,7 @@ def run_qemu(cfg: Config):
             netdev += f',guestfwd=tcp::{guestfwd_port}-tcp:{cfg.guestfwd_ip}:{guestfwd_port}'
 
 
-    # Read cmdline
-    cmdline_file = Path(cfg.image_dir) / 'image.cmdline'
-    cmdline = cmdline_file.read_text().strip()
-    if cfg.test:
-        cmdline += ' cocoon_debug'
-    if cfg.fake_ton:
-        cmdline += ' cocoon_fake_ton'
-    cmdline += ' cocoon_gpu' if cfg.gpus else ' modprobe.blacklist=nvidia'
+    cmdline = kernel_cmdline(cfg.image_dir, cfg.test, cfg.fake_ton, bool(cfg.gpus))
 
     cpu_vendor = this_cpu_vendor ()
 
@@ -739,7 +754,7 @@ def run_qemu(cfg: Config):
             '-machine', machine,
             *mmio64_args,
             '-bios', str(ovmf),
-            '-accel', 'kvm', '-cpu', 'host', '-smp', '32',
+            '-accel', 'kvm', '-cpu', 'host', '-smp', str(QEMU_VCPUS),
             '-vga', 'none',
             *tee_obj,
             '-object', 'memory-backend-ram,id=mem0,size=100G',

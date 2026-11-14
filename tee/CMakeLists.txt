@@ -42,6 +42,8 @@ set(COCOON_SOURCE
         cocoon/sev/GuestCTX.h
         cocoon/sev/GuestDevice.cpp
         cocoon/sev/GuestDevice.h
+        cocoon/sev/Measure.cpp
+        cocoon/sev/Measure.h
         cocoon/sev/OVMF.cpp
         cocoon/sev/OVMF.h
         cocoon/sev/PKI.cpp

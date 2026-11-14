@@ -90,6 +90,12 @@ cp spec/mainnet-base-ton-config.json "$DIST_DIR/spec/" 2>/dev/null || true
 mkdir -p "$DIST_DIR/images/$BUILD_TYPE"
 cp "$IMAGE_SRC"/{image.img,image.vmlinuz,image.initrd,image.cmdline,OVMF.fd,OVMF.amdsev.fd} "$DIST_DIR/images/$BUILD_TYPE/"
 
+# Compute TEE image hashes for every launch profile
+MEASURE_ARGS=(--image-dir "$IMAGE_SRC" -o "$DIST_DIR/image-hashes.json")
+[[ "$BUILD_TYPE" == "test" ]] && MEASURE_ARGS+=(--test)
+[[ -n "${SEV_INFO:-}" ]] && MEASURE_ARGS+=(--sev-info "$SEV_INFO")
+scripts/cocoon-measure "${MEASURE_ARGS[@]}"
+
 # Copy distribution templates
 cp scripts/dist-worker/worker.conf.example "$DIST_DIR/"
 cp scripts/dist-worker/proxy.conf.example "$DIST_DIR/"

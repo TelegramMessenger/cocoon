@@ -11,32 +11,10 @@ namespace sev {
 
 class VMSA {
  public:
-  struct GuestFeatures {
-    td::uint64 SNPActive : 1;
-    td::uint64 vTOM : 1;
-    td::uint64 ReflectVC : 1;
-    td::uint64 RestrictedInjection : 1;
-    td::uint64 AlternateInjection : 1;
-    td::uint64 DebugVirtualization : 1;
-    td::uint64 PreventHostIBS : 1;
-    td::uint64 BTBIsolation : 1;
-    td::uint64 VmplSSS : 1;
-    td::uint64 SecureTSC : 1;
-    td::uint64 VmgexitParameter : 1;
-    td::uint64 PmcVirtualization : 1;
-    td::uint64 IbsVirtualization : 1;
-    td::uint64 GuestInterceptCtl : 1;
-    td::uint64 VmsaRegProt : 1;
-    td::uint64 SecureAvic : 1;
-    td::uint64 reserved : 4;
-    td::uint64 IbpbOnEntry : 1;
-    td::uint64 reserved2 : 43;
-  };
-
-  static_assert(sizeof(GuestFeatures) == sizeof(td::uint64));
+  static constexpr td::uint64 kSnpActive{1ULL << 0};
 
  public:
-  VMSA(td::uint64 ap_ip, td::uint32 cpu_signature, GuestFeatures guest_features);
+  VMSA(td::uint64 ap_ip, td::uint32 cpu_signature, td::uint64 sev_features);
 
  private:
   static constexpr size_t kPageSize{4096};
@@ -171,7 +149,7 @@ class VMSA {
   }
 
  private:
-  void build_save_area(sev_es_save_area *area, td::uint64 ip, td::uint32 cpu_signature, GuestFeatures guest_features);
+  void build_save_area(sev_es_save_area *area, td::uint64 ip, td::uint32 cpu_signature, td::uint64 sev_features);
 
  private:
   std::array<td::uint8, 4096> bsp_;

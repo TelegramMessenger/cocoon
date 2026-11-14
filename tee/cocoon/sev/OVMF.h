@@ -59,11 +59,22 @@ class OVMF {
     return mapping_.as_slice();
   }
 
-  template <typename F>
-  void for_each_section(F f) const {
-    for (auto &s : sections_) {
-      f(s);
+  td::Result<td::uint32> sev_hashes_table_gpa() const {
+    if (!ft_.sev_hashes) {
+      return td::Status::Error("OVMF: no SEV hashes table entry in the footer table");
     }
+    return ft_.sev_hashes.value().base;
+  }
+
+  td::Result<td::uint32> sev_ap_reset_rip() const {
+    if (!ft_.sev_ap_reset_rip) {
+      return td::Status::Error("OVMF: no SEV-ES reset block entry in the footer table");
+    }
+    return ft_.sev_ap_reset_rip.value();
+  }
+
+  const std::vector<Section> &sections() const {
+    return sections_;
   }
 
  private:

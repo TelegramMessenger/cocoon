@@ -32,6 +32,15 @@ constexpr inline typename not_a_pointer<T, T>::type align_up_pow2(T value, size_
 }  // namespace
 
 td::Result<SEVHashes> SEVHashes::open(td::Slice kernel_path, td::Slice initrd_path, td::Slice cmdline_path) {
+  std::string cmdline;
+  if (!cmdline_path.empty()) {
+    TRY_RESULT_ASSIGN(cmdline, td::read_file_str(cmdline_path.str()));
+  }
+
+  return create(kernel_path, initrd_path, cmdline);
+}
+
+td::Result<SEVHashes> SEVHashes::create(td::Slice kernel_path, td::Slice initrd_path, td::Slice cmdline) {
   TRY_RESULT(kernel_fd, td::FileFd::open(kernel_path.str(), td::FileFd::Read));
   TRY_RESULT(kernel_mapping, td::MemoryMapping::create_from_file(kernel_fd));
   auto kernel_hash = td::sha256(kernel_mapping.as_slice());
@@ -44,12 +53,8 @@ td::Result<SEVHashes> SEVHashes::open(td::Slice kernel_path, td::Slice initrd_pa
     initrd_hash = td::sha256(initrd_mapping.as_slice());
   }
 
-  std::string cmdline_hash = td::sha256("\0");
-  if (!cmdline_path.empty()) {
-    TRY_RESULT(cmdline, td::read_file_str(cmdline_path.str()));
-    cmdline.push_back('\0');
-    cmdline_hash = td::sha256(cmdline);
-  }
+  // QEMU hashes the command line together with its terminating NUL
+  auto cmdline_hash = td::sha256(cmdline.str() + std::string(1, '\0'));
 
   return SEVHashes(std::move(kernel_hash), std::move(initrd_hash), std::move(cmdline_hash));
 }

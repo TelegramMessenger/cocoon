@@ -36,6 +36,7 @@ class SEVHashes {
  public:
   // This reconstruct SEV hashes the way QEMU does to compute digest
   static td::Result<SEVHashes> open(td::Slice kernel_path, td::Slice initrd_path, td::Slice cmdline_path);
+  static td::Result<SEVHashes> create(td::Slice kernel_path, td::Slice initrd_path, td::Slice cmdline);
 
  public:
   SEVHashes(std::string kernel_hash, std::string initrd_hash, std::string cmdline_hash);
