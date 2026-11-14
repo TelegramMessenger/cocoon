@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "td/utils/as.h"
 #include "td/utils/crypto.h"
 
 namespace sev {
@@ -160,8 +161,14 @@ td::Result<td::UInt256> GuestDevice::get_derived_key(td::Slice name, td::uint64 
   req.vmpl = 1;
   req.tcb_version = tcb_version;
 
-  snp_derived_key_resp resp;
+  snp_derived_key_resp resp = {};
   TRY_STATUS(do_snp_guest_ioctl(fd_.get(), SNP_GET_DERIVED_KEY, req, &resp));
+
+  // resp.data is MSG_KEY_RSP: status (u32), 28 reserved bytes, 32-byte key. The ioctl succeeds even when the
+  // firmware refuses the request, so the status has to be checked here.
+  if (auto status = td::as<td::uint32>(resp.data)) {
+    return td::Status::Error(PSTRING() << "Cannot get derived key: bad status: " << status);
+  }
 
   td::UInt256 key;
   td::hmac_sha256(td::Slice(resp.data, sizeof(resp.data)), name, key.as_mutable_slice());
