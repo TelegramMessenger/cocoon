@@ -262,8 +262,9 @@ td::Result<RATLSAttestationReport> RATLSVerifier::verify(const td::UInt512 &user
     return td::Status::Error("No SEV_VCEK extension found");
   }
   TRY_RESULT(vcek, VCEKCertificate::create(extensions.vcek.value()));
-  TRY_RESULT(product_name_string, vcek.productName());
-  TRY_RESULT(product_name, product_name_from_name(product_name_string));
+  // VCEK productName may carry a stepping suffix (e.g. "Milan-B1").
+  TRY_RESULT(product_name_and_stepping, vcek.productName());
+  TRY_RESULT(product_name, product_name_from_name_and_stepping(product_name_and_stepping));
   TRY_STATUS(trust_chain_manager_.verify_cert(product_name, vcek.native_handle()));
 
   TRY_RESULT(hw_id, vcek.hwID());
