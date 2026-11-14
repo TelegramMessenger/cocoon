@@ -8,6 +8,7 @@
 #include "errorcode.h"
 #include "td/actor/actor.h"
 #include "td/utils/common.h"
+#include "td/utils/crypto.h"
 #include "td/utils/filesystem.h"
 #include "cocoon-tl-utils/cocoon-tl-utils.hpp"
 #include "git.h"
@@ -155,7 +156,15 @@ void ClientRunner::load_config(td::Promise<td::Unit> promise) {
 
     set_check_image_hashes(conf.check_proxy_hashes_ || !conf.is_test_);
     set_fake_tee(!check_image_hashes());
-    set_secret_string(td::SecureString(conf.secret_string_));
+    if (conf.secret_string_.empty()) {
+      // Short authentication proves knowledge of the secret whose sha256 is published on-chain. An empty secret
+      // hashes to a public constant, so anyone could authenticate as this client. Derive a 256-bit one instead.
+      td::Bits256 derived_secret;
+      td::hmac_sha256(conf.node_wallet_key_.as_slice(), "cocoon client short auth secret", derived_secret.as_slice());
+      set_secret_string(td::SecureString(derived_secret.as_slice()));
+    } else {
+      set_secret_string(td::SecureString(conf.secret_string_));
+    }
     set_number_of_proxy_connections(conf.proxy_connections_, true);
     set_owner_address(owner_address);
     set_http_access_hash(conf.http_access_hash_);

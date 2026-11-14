@@ -10,6 +10,17 @@
 
 namespace cocoon {
 
+namespace {
+
+// sha256("") is what a client with no secret publishes on-chain. It is a public constant, so it must never be
+// accepted as proof of identity; such clients have to use long authentication.
+bool is_empty_secret_hash(const td::Bits256 &secret_hash) {
+  static const td::Bits256 empty_secret_hash = td::sha256_bits256(td::Slice());
+  return secret_hash == empty_secret_hash;
+}
+
+}  // namespace
+
 void ProxyInboundClientConnection::receive_handshake_query(td::BufferSlice message,
                                                            td::Promise<td::BufferSlice> promise) {
   auto P = td::PromiseCreator::lambda([promise = std::move(promise), connection_id = connection_id(),
@@ -80,7 +91,7 @@ void ProxyInboundClientConnection::receive_connect_to_proxy_query(td::BufferSlic
                             runner()->register_connecting_client(client_owner_address, connection_id()));
 
   CHECK(connecting_client_info_);
-  if (client_info_) {
+  if (client_info_ && !is_empty_secret_hash(client_info_->secret_hash())) {
     send_connected(ton::create_tl_object<cocoon_api::client_proxyConnectionAuthShort>(client_info_->secret_hash(),
                                                                                       connecting_client_info_->nonce),
                    std::move(promise));
@@ -146,7 +157,8 @@ void ProxyInboundClientConnection::receive_auth_query(cocoon_api::client_authori
 
 void ProxyInboundClientConnection::receive_auth_query(cocoon_api::client_authorizeWithProxyShort &auth,
                                                       td::Promise<td::BufferSlice> promise) {
-  if (client_info_ && td::sha256_bits256(auth.data_.as_slice()) == client_info_->secret_hash()) {
+  if (client_info_ && !is_empty_secret_hash(client_info_->secret_hash()) &&
+      td::sha256_bits256(auth.data_.as_slice()) == client_info_->secret_hash()) {
     send_auth_success(std::move(promise));
     return;
   }
