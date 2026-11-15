@@ -126,6 +126,9 @@ void ProxyRunningRequest::receive_answer(ton::tl_object_ptr<cocoon_api::proxy_qu
 void ProxyRunningRequest::receive_answer_ex_impl(cocoon_api::proxy_queryAnswerErrorEx &ans) {
   LOG(DEBUG) << "proxy request " << id_.to_hex() << ": received error";
 
+  // Bill what the worker reports it used before the error, as on the success path. Without this a request that
+  // ends in an error (including the worker-side timeout) is free even if content was already streamed.
+  tokens_used_ = std::move(ans.final_info_->tokens_used_);
   worker_run_time_ = ans.final_info_->worker_end_time_ - ans.final_info_->worker_start_time_;
 
   td::BufferSlice res;
