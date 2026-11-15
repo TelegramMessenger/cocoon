@@ -1174,6 +1174,9 @@ static td::Status process_chat_completions(Ctx &ctx) {
     ctx.add_subfield("stream_options");
     TRY_STATUS(ctx.process_obj_field("stream_options", false, [](Ctx &ctx) {
       ctx.add_field("include_usage", true);
+      // Report usage with every chunk, not only the last one, so that a stream cut off by an error or a timeout
+      // can still be billed for what was generated.
+      ctx.add_field("continuous_usage_stats", true);
       return td::Status::OK();
     }));
   } else {
@@ -1243,6 +1246,9 @@ static td::Status process_completions(Ctx &ctx) {
     ctx.add_subfield("stream_options");
     TRY_STATUS(ctx.process_obj_field("stream_options", false, [](Ctx &ctx) {
       ctx.add_field("include_usage", true);
+      // Report usage with every chunk, not only the last one, so that a stream cut off by an error or a timeout
+      // can still be billed for what was generated.
+      ctx.add_field("continuous_usage_stats", true);
       return td::Status::OK();
     }));
   } else {
