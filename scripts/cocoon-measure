@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# cocoon-measure - compute TEE image hashes of a built image offline, without launching a VM
+# cocoon-measure - compute TEE image hashes of a built image offline, without launching a TEE guest
 import argparse
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,7 @@ def load_cocoon_launch():
 launch = load_cocoon_launch()
 
 NODE_TYPES = ('worker', 'proxy', 'key-manager')
+ACPI_FILES = {'etc/table-loader': 'acpi_table_loader', 'etc/acpi/rsdp': 'acpi_rsdp', 'etc/acpi/tables': 'acpi_tables'}
 
 
 def check_fields(what: str, obj, fields: dict):
@@ -36,13 +39,19 @@ def check_fields(what: str, obj, fields: dict):
 
 def load_profiles(path: Path) -> dict:
     profiles = json.loads(path.read_text())
-    check_fields('profiles', profiles, {'nodes': list, 'sev': list})
+    check_fields('profiles', profiles, {'nodes': list, 'sev': list, 'tdx': list})
     for node in profiles['nodes']:
-        check_fields('node', node, {'type': str, 'gpu': bool})
+        check_fields('node', node, {'type': str, 'gpus': int, 'vcpus': int, 'memory_gb': int, 'model': bool})
         if node['type'] not in NODE_TYPES:
             sys.exit(f'ERROR: node type must be one of {NODE_TYPES}: {node!r}')
+        if not 0 <= node['gpus'] <= launch.GPU_ROOT_PORT_COUNT:
+            sys.exit(f'ERROR: cocoon-launch passes at most {launch.GPU_ROOT_PORT_COUNT} GPUs to a node: {node!r}')
+        if node['vcpus'] < 1 or node['memory_gb'] < 1:
+            sys.exit(f'ERROR: vcpus and memory_gb must be positive: {node!r}')
     for host in profiles['sev']:
         check_fields('sev host', host, {'cpu': str, 'cpu_signature': str, 'sev_features': str})
+    for host in profiles['tdx']:
+        check_fields('tdx host', host, {'qemu_version': str})
     return profiles
 
 
@@ -54,65 +63,196 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def spec_hash(node_type: str) -> str:
+def spec_hash(node_type: str, fake_ton: bool) -> str:
     with tempfile.TemporaryDirectory(prefix='cocoon-measure-') as tmp:
         dest = str(Path(tmp) / 'spec')
-        launch.prepare_measured_spec(launch.default_spec_dir(node_type), dest, launch.default_ton_config_base(), False)
+        ton_config_base = None if fake_ton else launch.default_ton_config_base()
+        launch.prepare_measured_spec(launch.default_spec_dir(node_type), dest, ton_config_base, fake_ton)
         return launch.spec_tree_hash(dest)
 
 
-def sev_measure(sev_info: Path, request: dict) -> dict:
+def measure(command: list[str], request: dict) -> dict:
     with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
         json.dump(request, f)
         f.flush()
-        result = subprocess.run([str(sev_info), '--measure', f.name], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True)
+        result = subprocess.run([*command, f.name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
-        sys.exit(f'ERROR: {sev_info} --measure failed for {request!r}:\n{result.stderr}')
+        sys.exit(f'ERROR: {" ".join(command)} failed for {request!r}:\n{result.stderr}')
     return json.loads(result.stdout)
+
+
+def qemu_version(qemu: str) -> str | None:
+    try:
+        output = subprocess.run([qemu, '--version'], stdout=subprocess.PIPE, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.match(r'QEMU emulator version (\S+)', output)
+    return match.group(1) if match else None
+
+
+def find_qemu(version: str, qemu_dir: Path) -> str:
+    built = str(qemu_dir / version / 'bin/qemu-system-x86_64')
+    for qemu in (built, 'qemu-system-x86_64'):
+        if qemu_version(qemu) == version:
+            return qemu
+
+    print(f'QEMU {version} not found, building it into {qemu_dir}', file=sys.stderr)
+    result = subprocess.run([str(SCRIPT_DIR / 'build-qemu'), version], stdout=sys.stderr,
+                            env={**os.environ, 'COCOON_QEMU_DIR': str(qemu_dir)})
+    if result.returncode != 0 or qemu_version(built) != version:
+        sys.exit(f'ERROR: cannot build QEMU {version}')
+    return built
+
+
+def initramfs_with_init(init: bytes) -> bytes:
+    def entry(name: str, mode: int, data: bytes) -> bytes:
+        name_bytes = name.encode() + b'\0'
+        fields = (0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_bytes), 0)
+        header = b'070701' + ''.join(f'{field:08x}' for field in fields).encode() + name_bytes
+        return header + b'\0' * (-len(header) % 4) + data + b'\0' * (-len(data) % 4)
+
+    return entry('init', 0o100755, init) + entry('TRAILER!!!', 0, b'')
+
+
+def tdx_acpi_digests(qemu: str, fwcfg_dump: Path, ovmf: Path, kernel: Path, node: dict) -> dict:
+    """SHA-384 of the ACPI tables QEMU generates for this node, exactly as the TDX firmware measures them.
+
+    QEMU finishes the tables only when the firmware reads them, so the guest is really booted, in pure emulation:
+    the release firmware and kernel, with fwcfg-dump as init printing the tables to the serial port.
+    """
+    with tempfile.TemporaryDirectory(prefix='cocoon-measure-') as tmp:
+        tmp = Path(tmp)
+        (tmp / 'initrd').write_bytes(initramfs_with_init(fwcfg_dump.read_bytes()))
+        (tmp / 'spec').mkdir()
+        for disk in ('root', 'persistent', 'model', 'model-verity'):
+            with open(tmp / disk, 'wb') as f:
+                f.truncate(1 << 20)
+        serial_log = tmp / 'serial.log'
+
+        command = launch.qemu_command(
+            # TDX guests always run with SMM and the PIC disabled
+            machine_options=',smm=off,pic=off',
+            # Memory layout and the 64-bit PCI window follow the CPU vendor and address width: Intel, and
+            # identical for 46 bits and more, which every TDX host has
+            cpu=['-accel', 'tcg', '-cpu', 'max,vendor=GenuineIntel,phys-bits=46'],
+            tee_object=[],
+            backend_objects=[],
+            ovmf=str(ovmf),
+            vcpus=node['vcpus'],
+            memory_gb=node['memory_gb'],
+            # Stand-ins with the same footprint in the ACPI tables, usable on a host without vsock and GPUs
+            vsock_device='virtio-rng-pci',
+            gpu_devices=['pci-testdev'] * node['gpus'],
+            fill_gpu_ports=True,
+            root_image=str(tmp / 'root'),
+            persistent=str(tmp / 'persistent'),
+            model_drives=(str(tmp / 'model'), str(tmp / 'model-verity')) if node['model'] else None,
+            console='null,id=char0',
+            serial=f'file:{serial_log}',
+            kernel=str(kernel),
+            initrd=str(tmp / 'initrd'),
+            # A guest that fails to run init reboots, and QEMU exits instead of hanging until the timeout
+            cmdline='console=ttyS0 quiet panic=-1',
+            spec_dir=str(tmp / 'spec'),
+            netdev='user,id=user.0') + ['-no-reboot']
+        command[0] = qemu
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            sys.exit(f'ERROR: timed out reading ACPI tables: {" ".join(command)}')
+        output = serial_log.read_text(errors='replace') if serial_log.exists() else ''
+
+    digests = {}
+    for name, size, data in re.findall(r'FWCFG (\S+) (\d+) ([0-9a-f]*)\r?\n', output):
+        if name not in ACPI_FILES or name in digests or len(data) != 2 * int(size):
+            sys.exit(f'ERROR: unexpected ACPI table {name} of {size} bytes from {" ".join(command)}')
+        digests[ACPI_FILES[name]] = hashlib.sha384(bytes.fromhex(data)).hexdigest()
+    if result.returncode != 0 or 'FWCFG-DONE' not in output or len(digests) != len(ACPI_FILES):
+        sys.exit(f'ERROR: cannot read ACPI tables (exit code {result.returncode}): {" ".join(command)}\n'
+                 f'{result.stdout}\n{output[-2000:]}')
+    return digests
+
+
+def tdx_rtmr3_events(test: bool, spec_tree_hash: str) -> list[str]:
+    """The attest_log calls of reprodebian/cocoon-init/cocoon-init-tdx, in order"""
+    events = ['cocoon:cocoon_debug'] if test else []
+    return events + [f'cocoon:spec.tree={spec_tree_hash}', 'cocoon:tdx_inited']
 
 
 def main():
     parser = argparse.ArgumentParser(description='Compute TEE image hashes of a built image for every launch profile')
     parser.add_argument('--image-dir', required=True, help='Directory with OVMF, kernel, initrd and cmdline')
     parser.add_argument('--test', action='store_true', help='Image is launched in test mode (cocoon-launch --test)')
+    parser.add_argument('--fake-ton', action='store_true', help='Image is launched with cocoon-launch --fake-ton')
     parser.add_argument('--profiles', default=str(SCRIPT_DIR / 'measure-profiles.json'), help='Launch profiles')
     parser.add_argument('--sev-info', help='sev-info binary (default: <image-dir>/host-bin/sev-info)')
+    parser.add_argument('--tdx-info', help='tdx-info binary (default: <image-dir>/host-bin/tdx-info)')
+    parser.add_argument('--fwcfg-dump', help='fwcfg-dump binary (default: <image-dir>/host-bin/fwcfg-dump)')
+    parser.add_argument('--qemu-dir', default=os.environ.get('COCOON_QEMU_DIR', SCRIPT_DIR.parent / 'build/qemu'),
+                        help='Directory with QEMU builds, one per version; a missing version is built there '
+                             'by scripts/build-qemu (default: $COCOON_QEMU_DIR or <repo>/build/qemu)')
     parser.add_argument('-o', '--output', required=True, help='Where to write the list of hashes (JSON)')
     args = parser.parse_args()
 
     image_dir = Path(args.image_dir)
-    sev_info = Path(args.sev_info) if args.sev_info else image_dir / 'host-bin/sev-info'
-    files = {name: image_dir / name for name in ('OVMF.amdsev.fd', 'image.vmlinuz', 'image.initrd', 'image.cmdline')}
-    for path in (*files.values(), sev_info):
+    files = {name: image_dir / name for name in ('image.vmlinuz', 'image.initrd', 'image.cmdline')}
+    profiles = load_profiles(Path(args.profiles))
+    tools = {}
+    if profiles['sev']:
+        files['OVMF.amdsev.fd'] = image_dir / 'OVMF.amdsev.fd'
+        tools['sev-info'] = Path(args.sev_info) if args.sev_info else image_dir / 'host-bin/sev-info'
+    if profiles['tdx']:
+        files['OVMF.fd'] = image_dir / 'OVMF.fd'
+        tools['tdx-info'] = Path(args.tdx_info) if args.tdx_info else image_dir / 'host-bin/tdx-info'
+        tools['fwcfg-dump'] = Path(args.fwcfg_dump) if args.fwcfg_dump else image_dir / 'host-bin/fwcfg-dump'
+    for path in (*files.values(), *tools.values()):
         if not path.is_file():
             sys.exit(f'ERROR: not found: {path}')
-    profiles = load_profiles(Path(args.profiles))
+
+    qemu = {host['qemu_version']: find_qemu(host['qemu_version'], Path(args.qemu_dir)) for host in profiles['tdx']}
+    acpi_digests = {}
 
     hashes = []
     for node in profiles['nodes']:
-        cmdline = launch.kernel_cmdline(str(image_dir), args.test, False, node['gpu'])
-        host_data = spec_hash(node['type'])
+        cmdline = launch.kernel_cmdline(str(image_dir), args.test, args.fake_ton, node['gpus'] > 0)
+        spec_tree_hash = spec_hash(node['type'], args.fake_ton)
+        common = {'node': node, 'cmdline': cmdline}
+        boot_files = {'kernel': str(files['image.vmlinuz']), 'initrd': str(files['image.initrd']), 'cmdline': cmdline}
+
         for host in profiles['sev']:
-            result = sev_measure(sev_info, {
+            result = measure([str(tools['sev-info']), '--measure'], {
+                **boot_files,
                 'ovmf': str(files['OVMF.amdsev.fd']),
-                'kernel': str(files['image.vmlinuz']),
-                'initrd': str(files['image.initrd']),
-                'cmdline': cmdline,
-                'vcpus': launch.QEMU_VCPUS,
+                'vcpus': node['vcpus'],
                 'cpu_signature': host['cpu_signature'],
                 'sev_features': host['sev_features'],
-                'host_data': host_data,
+                'host_data': spec_tree_hash,
             })
-            hashes.append({'tee': 'sev', 'node': node, 'host': host, 'vcpus': launch.QEMU_VCPUS, 'cmdline': cmdline,
-                           **result})
+            hashes.append({'tee': 'sev', 'host': host, **common, **result})
+
+        for host in profiles['tdx']:
+            hardware = (host['qemu_version'], node['gpus'], node['vcpus'], node['memory_gb'], node['model'])
+            if hardware not in acpi_digests:
+                acpi_digests[hardware] = tdx_acpi_digests(qemu[host['qemu_version']], tools['fwcfg-dump'],
+                                                          files['OVMF.fd'], files['image.vmlinuz'], node)
+            result = measure([str(tools['tdx-info']), '--measure'], {
+                **boot_files,
+                'ovmf': str(files['OVMF.fd']),
+                'memory_size': node['memory_gb'] << 30,
+                **acpi_digests[hardware],
+                'rtmr3_events': tdx_rtmr3_events(args.test, spec_tree_hash),
+            })
+            hashes.append({'tee': 'tdx', 'host': host, **common, **acpi_digests[hardware], **result})
 
     output = {'files': {name: sha256_file(path) for name, path in files.items()}, 'hashes': hashes}
     Path(args.output).write_text(json.dumps(output, indent=2) + '\n')
 
     for entry in hashes:
         node, host = entry['node'], entry['host']
-        print(f"{entry['tee']}@{entry['image_hash']}  {node['type']}{' gpu' if node['gpu'] else ''} {host['cpu']}")
+        host_label = host['cpu'] if entry['tee'] == 'sev' else f"qemu-{host['qemu_version']}"
+        shape = f"gpus={node['gpus']} vcpus={node['vcpus']} mem={node['memory_gb']}G"
+        print(f"{entry['tee']}@{entry['image_hash']}  {node['type']} {shape} {host_label}")
     print(f'Written {len(hashes)} hashes to {args.output}')
 
 

@@ -92,7 +92,7 @@ cp OVMF.amdsev.fd "$OUTPUT_DIR/"
 mkdir -p "$OUTPUT_DIR/host-bin"
 IMAGE_BIN="$REPO_ROOT/reprodebian/image/usr/bin"
 
-for binary in health-client seal-server enclave.signed.so sev-info; do
+for binary in health-client seal-server enclave.signed.so sev-info tdx-info fwcfg-dump; do
     cp "$IMAGE_BIN/$binary" "$OUTPUT_DIR/host-bin/"
     echo "Extracted host binary: $binary"
 done

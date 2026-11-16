@@ -30,6 +30,8 @@ set(COCOON_SOURCE
         cocoon/Tee.cpp
         cocoon/tdx/tdx.cpp
         cocoon/tdx/tdx.h
+        cocoon/tdx/Measure.cpp
+        cocoon/tdx/Measure.h
         cocoon/tdx/PolicyConfig.cpp
         cocoon/tdx/PolicyConfig.h
         cocoon/tdx/RATLS.h
@@ -138,6 +140,11 @@ target_link_libraries(tdx-info PRIVATE cocoon tdutils tdnet_ported tdactor)
 add_executable(sev-info EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/cocoon/sev-info.cpp)
 target_link_libraries(sev-info PRIVATE cocoon tdutils tdnet_ported tdactor)
 target_include_directories(sev-info PUBLIC $<BUILD_INTERFACE:${TL_TD_AUTO_INCLUDE_DIR}>)
+
+add_executable(fwcfg-dump EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/cocoon/tdx/fwcfg-dump.c)
+# Runs as init of an emulated guest: static, and no instructions newer than the baseline
+target_compile_options(fwcfg-dump PRIVATE -march=x86-64 -mtune=generic)
+target_link_options(fwcfg-dump PRIVATE -static)
 
 add_executable(cocoon-subst EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/cocoon/cocoon-subst.cpp)
 target_link_libraries(cocoon-subst PRIVATE tdutils)

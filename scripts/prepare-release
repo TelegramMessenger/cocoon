@@ -94,6 +94,8 @@ cp "$IMAGE_SRC"/{image.img,image.vmlinuz,image.initrd,image.cmdline,OVMF.fd,OVMF
 MEASURE_ARGS=(--image-dir "$IMAGE_SRC" -o "$DIST_DIR/image-hashes.json")
 [[ "$BUILD_TYPE" == "test" ]] && MEASURE_ARGS+=(--test)
 [[ -n "${SEV_INFO:-}" ]] && MEASURE_ARGS+=(--sev-info "$SEV_INFO")
+[[ -n "${TDX_INFO:-}" ]] && MEASURE_ARGS+=(--tdx-info "$TDX_INFO")
+[[ -n "${FWCFG_DUMP:-}" ]] && MEASURE_ARGS+=(--fwcfg-dump "$FWCFG_DUMP")
 scripts/cocoon-measure "${MEASURE_ARGS[@]}"
 
 # Copy distribution templates

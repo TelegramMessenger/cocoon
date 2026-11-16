@@ -1,12 +1,21 @@
 {
   "nodes": [
-    {"type": "worker", "gpu": true},
-    {"type": "proxy", "gpu": false},
-    {"type": "key-manager", "gpu": false}
+    {"type": "worker", "gpus": 1, "vcpus": 32, "memory_gb": 100, "model": true},
+    {"type": "proxy", "gpus": 0, "vcpus": 32, "memory_gb": 100, "model": false},
+    {"type": "key-manager", "gpus": 0, "vcpus": 32, "memory_gb": 100, "model": false}
   ],
   "sev": [
     {"cpu": "milan", "cpu_signature": "0x00a00f11", "sev_features": "0x1"},
+    {"cpu": "milan-x", "cpu_signature": "0x00a00f12", "sev_features": "0x1"},
     {"cpu": "genoa", "cpu_signature": "0x00a10f11", "sev_features": "0x1"},
-    {"cpu": "turin", "cpu_signature": "0x00b00f21", "sev_features": "0x1"}
+    {"cpu": "genoa-x", "cpu_signature": "0x00a10f12", "sev_features": "0x1"},
+    {"cpu": "bergamo-siena", "cpu_signature": "0x00aa0f02", "sev_features": "0x1"},
+    {"cpu": "turin", "cpu_signature": "0x00b00f21", "sev_features": "0x1"},
+    {"cpu": "turin-dense", "cpu_signature": "0x00b10f10", "sev_features": "0x1"}
+  ],
+  "tdx": [
+    {"qemu_version": "11.1.2"},
+    {"qemu_version": "11.1.3"},
+    {"qemu_version": "11.0.5"}
   ]
 }

@@ -245,6 +245,7 @@ def qemu_confidential_guest_support(cpu_vendor : CPUVendor) -> str:
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
 QEMU_VCPUS = 32
+QEMU_MEMORY_GB = 100
 
 
 def default_spec_dir(node_type: str) -> str:
@@ -269,8 +270,10 @@ def spec_tree_hash(prepared_spec_dir: str) -> str:
     """Spec tree hash exactly as the guest computes it (cocoon-init runs the same cocoon-prepare-spec)."""
     prepare_spec_script = Path(__file__).parent.parent / 'reprodebian/cocoon-init/cocoon-prepare-spec'
     with tempfile.TemporaryDirectory(prefix='cocoon-spec-hash-') as tmp:
-        result = run([str(prepare_spec_script), prepared_spec_dir, str(Path(tmp) / 'spec')],
-                     check=True, stdout=subprocess.PIPE, text=True)
+        # Run in an empty directory: the script's "git rm --cached" compares against files of the current
+        # directory, and a .gitignore there (as in this repo) silently keeps the spec's .gitignore in the hash
+        result = run([str(prepare_spec_script), str(Path(prepared_spec_dir).resolve()), str(Path(tmp) / 'spec')],
+                     check=True, stdout=subprocess.PIPE, text=True, cwd=tmp)
     spec_hash = result.stdout.strip().splitlines()[-1]
     if not re.fullmatch(r'[0-9a-f]{64}', spec_hash):
         sys.exit(f'ERROR: unexpected spec hash from cocoon-prepare-spec: {spec_hash!r}')
@@ -290,6 +293,80 @@ def qemu_tee_object (cpu_vendor : CPUVendor, spec_hash : str) -> list[str]:
                 f'"host-data":"{host_data}"' '}']
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
+
+
+def qemu_command(*, machine_options: str, cpu: list[str], tee_object: list[str], backend_objects: list[str],
+                 ovmf: str, vcpus: int, memory_gb: int, vsock_device: str, gpu_devices: list[str],
+                 fill_gpu_ports: bool, root_image: str, persistent: str, model_drives: tuple[str, str] | None,
+                 console: str, serial: str, kernel: str, initrd: str, cmdline: str, spec_dir: str,
+                 netdev: str) -> list[str]:
+    """QEMU command line shared with cocoon-measure: the virtual hardware built here is what TDX measures."""
+    # Q35 takes bytes and OVMF takes MiB. Leave both defaults intact without GPU passthrough.
+    mmio64_cmd = []
+    if gpu_devices:
+        mmio64_cmd = ['-global', f'q35-pcihost.pci-hole64-size={GPU_MMIO64_WINDOW}',
+                      '-fw_cfg', f'name=opt/ovmf/X-PciMmio64Mb,string={GPU_MMIO64_WINDOW >> 20}']
+
+        # Keep the PCIe root ports fixed across GPU counts for TDX measured boot.
+        gpu_ports = []
+        for index in range(GPU_ROOT_PORT_COUNT):
+            gpu_ports += ['-device', f'pcie-root-port,id=pci.{index},bus=pcie.0,chassis={index + 1}']
+    else:
+        # Preserve the original measured PCIe layout for guests without GPUs.
+        gpu_ports = ['-device', 'pcie-root-port,id=pci.0,bus=pcie.0']
+
+    gpu_cmd = []
+    for index, gpu_device in enumerate(gpu_devices):
+        gpu_cmd += ['-device', f'{gpu_device},bus=pci.{index}']
+
+    # TDX measures ACPI tables that distinguish populated PCIe ports from empty ones.
+    if gpu_devices and fill_gpu_ports:
+        for index in range(len(gpu_devices), GPU_ROOT_PORT_COUNT):
+            gpu_cmd += [
+                '-device',
+                f'virtio-serial-pci,id=gpu-pad{index},max_ports=2,'
+                f'disable-legacy=on,bus=pci.{index},addr=0'
+            ]
+
+    tar_cmd = []
+    if model_drives:
+        model_tar_file, model_verity_file = model_drives
+        tar_cmd = ['-drive', f'readonly=on,file={model_tar_file},id=drivecache,if=none,index=3,werror=report',
+                   '-device', 'virtio-blk-pci,drive=drivecache,serial=model-tar',
+                   '-drive', f'readonly=on,file={model_verity_file},id=drivecacheverity,if=none,index=4,werror=report',
+                   '-device', 'virtio-blk-pci,drive=drivecacheverity,serial=model-tar-verity']
+
+    return ['qemu-system-x86_64',
+            '-machine', 'q35,kernel-irqchip=split,memory-backend=mem0' + machine_options,
+            *mmio64_cmd,
+            '-bios', ovmf,
+            *cpu, '-smp', str(vcpus),
+            '-vga', 'none',
+            *tee_object,
+            '-object', f'memory-backend-ram,id=mem0,size={memory_gb}G',
+            '-device', vsock_device,
+            *backend_objects,
+            *gpu_ports,
+            '-drive',
+            f'cache=writeback,file={root_image},readonly=on,id=drive1,if=none,index=1,werror=report',
+            '-device', 'virtio-blk-pci,bootindex=1,drive=drive1,serial=root',
+            '-drive', f'cache=writeback,file={persistent},format=raw,id=drive2,if=none,index=2,werror=report',
+            '-device', 'virtio-blk-pci,bootindex=2,drive=drive2,serial=persistent',
+            *tar_cmd,
+            '-chardev', console,
+            '-device', 'virtio-serial-pci,id=virtio-serial0',
+            '-device', 'virtconsole,chardev=char0',
+            '-kernel', kernel,
+            '-initrd', initrd,
+            '-append', cmdline,
+            '-virtfs', f'local,path={spec_dir},mount_tag=spec,security_model=mapped,readonly=on',
+            '-net', 'nic,netdev=user.0,model=virtio',
+            '-netdev', netdev,
+            '-nographic',
+            '-serial', serial,
+            '-monitor', 'null',
+            *gpu_cmd]
+
 
 def parse_gpu_addresses(value: str | list[str] | None) -> list[str]:
     """Parse repeated/comma-separated GPU addresses into an ordered PCI address list."""
@@ -708,79 +785,37 @@ def run_qemu(cfg: Config):
         sys.exit(f'ERROR: OVMF not found: {ovmf}')
 
 
-    machine = 'q35,kernel-irqchip=split,memory-backend=mem0'
+    machine_options = ''
     tee_obj = []
 
     if not cfg.no_tee:
-        machine += ',confidential-guest-support={0}'.format(qemu_confidential_guest_support(cpu_vendor))
+        machine_options = ',confidential-guest-support={0}'.format(qemu_confidential_guest_support(cpu_vendor))
         spec_hash = spec_tree_hash(cfg.prepared_spec_dir) if cpu_vendor == CPUVendor.AMD else ''
         if spec_hash:
             print(f'Spec tree hash (SEV-SNP host-data): {spec_hash}')
         tee_obj = qemu_tee_object (cpu_vendor, spec_hash)
 
-    # Q35 takes bytes and OVMF takes MiB. Leave both defaults intact without GPU passthrough.
-    mmio64_args = []
-    if cfg.gpus:
-        mmio64_args = ['-global', f'q35-pcihost.pci-hole64-size={GPU_MMIO64_WINDOW}',
-                       '-fw_cfg', f'name=opt/ovmf/X-PciMmio64Mb,string={GPU_MMIO64_WINDOW >> 20}']
-
-        # Keep the PCIe root ports fixed across GPU counts for TDX measured boot.
-        gpu_ports = []
-        for index in range(GPU_ROOT_PORT_COUNT):
-            gpu_ports += ['-device', f'pcie-root-port,id=pci.{index},bus=pcie.0,chassis={index + 1}']
-    else:
-        # Preserve the original measured PCIe layout for guests without GPUs.
-        gpu_ports = ['-device', 'pcie-root-port,id=pci.0,bus=pcie.0']
-
-    gpu_cmd = []
-    for index, gpu in enumerate(cfg.gpus):
-        gpu_cmd += ['-device', f'vfio-pci,host={gpu},bus=pci.{index},iommufd=iommufd0']
-
-    # TDX measures ACPI tables that distinguish populated PCIe ports from empty ones.
-    if cfg.node_type == 'worker' and cfg.gpus and not cfg.no_tee and cpu_vendor == CPUVendor.Intel:
-        for index in range(len(cfg.gpus), GPU_ROOT_PORT_COUNT):
-            gpu_cmd += [
-                '-device',
-                f'virtio-serial-pci,id=gpu-pad{index},max_ports=2,'
-                f'disable-legacy=on,bus=pci.{index},addr=0'
-            ]
-
-    tar_cmd = ['-drive', f'readonly=on,file={model_tar_file},id=drivecache,if=none,index=3,werror=report',
-               '-device', 'virtio-blk-pci,drive=drivecache,serial=model-tar',
-               '-drive', f'readonly=on,file={model_verity_file},id=drivecacheverity,if=none,index=4,werror=report',
-               '-device', 'virtio-blk-pci,drive=drivecacheverity,serial=model-tar-verity'] if cfg.model_tar_path else []
-
-    qemu = ['qemu-system-x86_64',
-            '-machine', machine,
-            *mmio64_args,
-            '-bios', str(ovmf),
-            '-accel', 'kvm', '-cpu', 'host', '-smp', str(QEMU_VCPUS),
-            '-vga', 'none',
-            *tee_obj,
-            '-object', 'memory-backend-ram,id=mem0,size=100G',
-            '-device', f'vhost-vsock-pci,guest-cid={vsock_cid}',
-            '-object', 'iommufd,id=iommufd0',
-            *gpu_ports,
-            '-drive',
-            f'cache=writeback,file={cfg.image_dir}/image.img,readonly=on,id=drive1,if=none,index=1,werror=report',
-            '-device', 'virtio-blk-pci,bootindex=1,drive=drive1,serial=root',
-            '-drive', f'cache=writeback,file={cfg.persistent},format=raw,id=drive2,if=none,index=2,werror=report',
-            '-device', 'virtio-blk-pci,bootindex=2,drive=drive2,serial=persistent',
-            *tar_cmd,
-            '-chardev', 'stdio,id=char0',
-            '-device', 'virtio-serial-pci,id=virtio-serial0',
-            '-device', 'virtconsole,chardev=char0',
-            '-kernel', f'{cfg.image_dir}/image.vmlinuz',
-            '-initrd', f'{cfg.image_dir}/image.initrd',
-            '-append', cmdline,
-            '-virtfs', f'local,path={cfg.prepared_spec_dir},mount_tag=spec,security_model=mapped,readonly=on',
-            '-net', 'nic,netdev=user.0,model=virtio',
-            '-netdev', netdev,
-            '-nographic',
-            '-serial', 'null',
-            '-monitor', 'null',
-            *gpu_cmd,
-            *cfg.extra_qemu_args]
+    qemu = qemu_command(
+        machine_options=machine_options,
+        cpu=['-accel', 'kvm', '-cpu', 'host'],
+        tee_object=tee_obj,
+        backend_objects=['-object', 'iommufd,id=iommufd0'],
+        ovmf=str(ovmf),
+        vcpus=QEMU_VCPUS,
+        memory_gb=QEMU_MEMORY_GB,
+        vsock_device=f'vhost-vsock-pci,guest-cid={vsock_cid}',
+        gpu_devices=[f'vfio-pci,host={gpu},iommufd=iommufd0' for gpu in cfg.gpus],
+        fill_gpu_ports=cfg.node_type == 'worker' and not cfg.no_tee and cpu_vendor == CPUVendor.Intel,
+        root_image=f'{cfg.image_dir}/image.img',
+        persistent=cfg.persistent,
+        model_drives=(str(model_tar_file), str(model_verity_file)) if cfg.model_tar_path else None,
+        console='stdio,id=char0',
+        serial='null',
+        kernel=f'{cfg.image_dir}/image.vmlinuz',
+        initrd=f'{cfg.image_dir}/image.initrd',
+        cmdline=cmdline,
+        spec_dir=cfg.prepared_spec_dir,
+        netdev=netdev) + cfg.extra_qemu_args
 
     print('QEMU:', ' '.join(qemu))
     if cfg.print_only:
