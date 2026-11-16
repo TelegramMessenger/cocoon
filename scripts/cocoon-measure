@@ -182,7 +182,8 @@ def tdx_rtmr3_events(test: bool, spec_tree_hash: str) -> list[str]:
 
 def main():
     parser = argparse.ArgumentParser(description='Compute TEE image hashes of a built image for every launch profile')
-    parser.add_argument('--image-dir', required=True, help='Directory with OVMF, kernel, initrd and cmdline')
+    parser.add_argument('--image-dir', help='Directory with OVMF, kernel, initrd and cmdline '
+                                            '(default: <repo>/images/test with --test, else <repo>/images/prod)')
     parser.add_argument('--test', action='store_true', help='Image is launched in test mode (cocoon-launch --test)')
     parser.add_argument('--fake-ton', action='store_true', help='Image is launched with cocoon-launch --fake-ton')
     parser.add_argument('--profiles', default=str(SCRIPT_DIR / 'measure-profiles.json'), help='Launch profiles')
@@ -195,7 +196,7 @@ def main():
     parser.add_argument('-o', '--output', required=True, help='Where to write the list of hashes (JSON)')
     args = parser.parse_args()
 
-    image_dir = Path(args.image_dir)
+    image_dir = Path(args.image_dir) if args.image_dir else SCRIPT_DIR.parent / 'images' / ('test' if args.test else 'prod')
     files = {name: image_dir / name for name in ('image.vmlinuz', 'image.initrd', 'image.cmdline')}
     profiles = load_profiles(Path(args.profiles))
     tools = {}
