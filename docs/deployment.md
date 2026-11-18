@@ -181,6 +181,8 @@ HTTP stats are available on the following ports:
 
 For instances, add (instance * 10) to the port number.
 
+These ports also accept `/request/*` admin actions without authentication, so they must not be reachable from the network. `cocoon-launch` forwards the proxy and worker HTTP ports on `127.0.0.1` only, unless started with `--http-bind-all`; a client run locally listens on all interfaces, so firewall port 10000.
+
 **Available endpoints:**
 - `/stats` - Human-readable statistics of the runner
 - `/jsonstats` - JSON-formatted statistics
