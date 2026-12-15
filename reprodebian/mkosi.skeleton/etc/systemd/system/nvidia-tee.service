@@ -3,12 +3,13 @@ Description=NVIDIA Confidential Compute
 Wants=nvidia-persistenced.service network-online.target
 After=nvidia-persistenced.service network-online.target
 ConditionKernelCommandLine=cocoon_gpu
+# The boot attestation gates the worker. A manual restart would also restart its dependents.
+RefuseManualStop=yes
 
 [Service]
 Type=oneshot
 RemainAfterExit=true
-ExecStart=/usr/bin/nvidia-smi conf-compute -srs 1
-ExecStart=/opt/gpu_attest/tee.sh
+ExecStart=/opt/gpu_attest/tee.sh --set-ready
 
 [Install]
 WantedBy=multi-user.target

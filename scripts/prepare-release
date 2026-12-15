@@ -68,6 +68,7 @@ mkdir -p "$DIST_DIR"
 mkdir -p "$DIST_DIR/scripts"
 cp scripts/cocoon-launch "$DIST_DIR/scripts/"
 cp scripts/setup-gpu-vfio "$DIST_DIR/scripts/"
+cp scripts/setup-nvidia-fabric "$DIST_DIR/scripts/"
 cp scripts/build-model "$DIST_DIR/scripts/"
 chmod +x "$DIST_DIR/scripts"/*
 

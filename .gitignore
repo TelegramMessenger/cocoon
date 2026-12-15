@@ -28,3 +28,11 @@ benchmark/server
 mt-tools/data/
 mt-tools/.venv/
 mt-tools/uv.lock
+
+/gpu-admin-tools
+/persistent-key-manager-*.img
+/persistent-proxy-*.img
+/persistent-worker-*.img
+/persistent-dev-*.img
+/output
+/private

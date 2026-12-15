@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import sys
 import subprocess
 import shutil
@@ -215,35 +216,30 @@ def disable_cc_mode(gpu_bdf: str):
 
 def normalize_and_check_gpu(pci_addr: str) -> tuple[str, str]:
     """Normalize PCI address and check device exists, return (pci_addr, current_driver)"""
-    # Add domain if missing
-    if not pci_addr.startswith('0000:'):
-        pci_addr = f'0000:{pci_addr}'
-    
-    # Try both .00 and .0 formats (some systems use .0, some .00)
-    candidates = [pci_addr]
-    if pci_addr.endswith('.00'):
-        candidates.append(pci_addr[:-1])  # .00 → .0
-    elif pci_addr.endswith('.0'):
-        candidates.append(pci_addr + '0')  # .0 → .00
-    
-    for addr in candidates:
-        if Path(f'/sys/bus/pci/devices/{addr}').exists():
-            pci_addr = addr
-            break
-    else:
-        sys.exit(f'ERROR: GPU not found: {pci_addr} (tried: {", ".join(candidates)})')
-    
-    vendor, _ = get_gpu_vendor_device(pci_addr)
+    pci_addr = pci_addr.strip().lower()
+    match = re.fullmatch(r'(?:([0-9a-f]{1,8}):)?([0-9a-f]{2}:[01][0-9a-f])\.0?([0-7])', pci_addr)
+    if not match:
+        sys.exit(f'ERROR: Invalid GPU PCI address: {pci_addr!r}')
+    slot = f"{int(match[1] or '0', 16):04x}:{match[2]}"
+    pci_addr = f'{slot}.{match[3]}'
+    device = Path(f'/sys/bus/pci/devices/{pci_addr}')
+    if not device.exists():
+        # Keep the padded-function lookup local to sysfs.
+        device = device.with_name(f'{slot}.0{match[3]}')
+        if not device.exists():
+            sys.exit(f'ERROR: GPU not found: {pci_addr}')
+
+    vendor, _ = get_gpu_vendor_device(device.name)
     if vendor.lower() not in ('0x10de', '10de'):
         sys.exit(f'ERROR: Device {pci_addr} does not appear to be an NVIDIA GPU (vendor={vendor})')
     
-    driver_path = Path(f'/sys/bus/pci/devices/{pci_addr}/driver')
+    driver_path = device / 'driver'
     current_driver = driver_path.resolve().name if driver_path.exists() else 'none'
     
     return pci_addr, current_driver
 
 def verify_gpu(pci_addr: str, verbose: bool = True) -> bool:
-    """Check if GPU is ready for VFIO passthrough (works without root)"""
+    """Check VFIO binding and require a successful CC-mode query."""
     pci_addr, driver = normalize_and_check_gpu(pci_addr)
     
     ready = True
@@ -258,7 +254,7 @@ def verify_gpu(pci_addr: str, verbose: bool = True) -> bool:
         else:
             print(f'✗ GPU {pci_addr} is bound to: {driver} (expected: vfio-pci)')
     
-    # Check CC mode (may require root, so handle gracefully)
+    # Query failures must not turn an unknown CC state into a successful preflight.
     cc_mode = 'unknown'
     try:
         ensure_gpu_tools()
@@ -271,9 +267,10 @@ def verify_gpu(pci_addr: str, verbose: bool = True) -> bool:
                 print(f'✓ GPU {pci_addr} CC mode is enabled')
             else:
                 print(f'✗ GPU {pci_addr} CC mode is: {cc_mode} (expected: on)')
-    except (SystemExit, PermissionError, Exception):
-        if verbose:
-            print(f'? GPU {pci_addr} CC mode check skipped (may require root)')
+    except PermissionError as error:
+        ready = False
+        print(f'ERROR: GPU {pci_addr} CC mode query denied: {error}. '
+              'Run verification with sufficient permissions.', file=sys.stderr)
     
     if verbose and not ready:
         print(f'  Run with --setup to configure')
@@ -382,27 +379,28 @@ Environment overrides:
         sys.exit(f'ERROR: specify pci_addr')
 
     if not args.pci_addr or args.pci_addr == 'multi':
-        gpus = list_nvidia_gpus()
-        if not gpus:
+        pci_addrs = list_nvidia_gpus()
+        if not pci_addrs:
             print('No NVIDIA GPUs found')
             parser.print_help()
             sys.exit(1)
-
-        args.pci_addr = []
-        for gpu in gpus:
-            args.pci_addr.append(f'0000:{gpu}' if not gpu.startswith('0000:') else gpu)
-
-    pci_addrs = [args.pci_addr] if isinstance(args.pci_addr, str) else args.pci_addr
+    else:
+        pci_addrs = [args.pci_addr]
+    all_ready = True
     for pci_addr in pci_addrs:
         if args.action == 'restore':
             restore_gpu(pci_addr)
         elif args.action == 'setup':
             setup_gpu(pci_addr)
         elif args.action == 'verify':
-            verify_gpu(pci_addr, verbose=(1 == len(pci_addrs)))
+            if not verify_gpu(pci_addr, verbose=(1 == len(pci_addrs))):
+                all_ready = False
         else:
             parser.print_help()
             sys.exit(f'ERROR: unexpected action: {args.action}')
+
+    if not all_ready:
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()

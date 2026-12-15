@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import Dict
 
 
+GPU_ROOT_PORT_COUNT = 8
+GPU_MMIO64_WINDOW = 16 << 40  # 16 TiB, fixed across GPU models and counts for TDX measured boot.
+
+
 def run(cmd, **kwargs):
     """subprocess.run wrapper that prints command"""
     print(f'+ {" ".join(str(x) for x in cmd)}')
@@ -108,7 +112,7 @@ class Config:
     model_verity_hash: str | None = None
 
     # QEMU/hardware
-    gpu: str | None = None
+    gpus: list[str] = field(default_factory=list)
     persistent: str | None = None
     ssh_port: int | None = None
     vsock_cid: int | None = None
@@ -139,7 +143,7 @@ class Config:
             ('TON configs', ['ton_config_base', 'ton_config']),
             ('Paths', ['image_dir', 'build_dir', 'local_run_dir', 'model_tar_path', 'prepared_spec_dir']),
             ('Model', ['model_commit', 'model_verity_hash']),
-            ('QEMU/hardware', ['gpu', 'persistent', 'ssh_port', 'vsock_cid', 'tcp_ports', 'http_bind_all', 'no_tee', 'guestfwd_ip', 'guestfwd_ports']),
+            ('QEMU/hardware', ['gpus', 'persistent', 'ssh_port', 'vsock_cid', 'tcp_ports', 'http_bind_all', 'no_tee', 'guestfwd_ip', 'guestfwd_ports']),
             ('Extra', ['prepare_only', 'print_only', 'skip_build', 'just_build']),
         ]
 
@@ -188,6 +192,8 @@ class Config:
         if self.node_type == 'client':
             vars.setdefault('CLIENT_HTTP_PORT', 10000 + offset)
             vars.setdefault('CLIENT_RPC_PORT', 10001 + offset)
+        if self.node_type == 'worker':
+            vars.setdefault('TENSOR_PARALLEL_SIZE', str(max(1, len(self.gpus))))
 
         if self.owner_address:
             vars.setdefault('OWNER_ADDRESS', self.owner_address)
@@ -264,6 +270,29 @@ def qemu_tee_object (cpu_vendor : CPUVendor, spec_hash : str) -> list[str]:
 
     raise RuntimeError (f"Unknown CPUVendor: {cpu_vendor}")
 
+def parse_gpu_addresses(value: str | list[str] | None) -> list[str]:
+    """Parse repeated/comma-separated GPU addresses into an ordered PCI address list."""
+    if value is None:
+        return []
+    entries = [value] if isinstance(value, str) else value
+    gpus = []
+    seen = set()
+    for entry in entries:
+        for address in entry.split(','):
+            address = address.strip().lower()
+            match = re.fullmatch(r'(?:([0-9a-f]{1,8}):)?([0-9a-f]{2}:[01][0-9a-f])\.0?([0-7])', address)
+            if not match:
+                sys.exit(f'ERROR: Invalid GPU PCI address: {address!r}')
+            # nvidia-smi pads the PCI domain to eight digits, sysfs uses at least four.
+            address = f"{int(match[1] or '0', 16):04x}:{match[2]}.{match[3]}"
+            if address in seen:
+                sys.exit(f'ERROR: Duplicate GPU PCI address: {address}')
+            seen.add(address)
+            gpus.append(address)
+    if len(gpus) > GPU_ROOT_PORT_COUNT:
+        sys.exit(f'ERROR: At most {GPU_ROOT_PORT_COUNT} GPUs per VM are supported, got {len(gpus)}')
+    return gpus
+
 def load_config_from_file(cli_args) -> Config:
     ini = configparser.ConfigParser()
     if cli_args.config_file:
@@ -336,11 +365,11 @@ def load_config_from_file(cli_args) -> Config:
         ton_config=get('ton_config',
                        str(script_dir / 'spec/mainnet-full-ton-config.json')) if not fake_ton else None,
         # Paths
-        image_dir=get('image-dir', str(script_dir / 'images' / ('test' if test else 'prod'))),
+        image_dir=get('image_dir', get('image-dir', str(script_dir / 'images' / ('test' if test else 'prod')))),
         build_dir=get('build_dir', build_dir),
         prepared_spec_dir=prepared_spec_dir,
         # QEMU/hardware
-        gpu=get('gpu'),
+        gpus=parse_gpu_addresses(get('gpu')),
         persistent=get('persistent', f'persistent-{node_type}-{instance}.img'),
         ssh_port=getint('ssh_port', None),
         vsock_cid=getint('vsock_cid', None),
@@ -603,12 +632,12 @@ def run_client_local(cfg: Config):
 
 def run_qemu(cfg: Config):
     """Run worker/proxy in QEMU/TEE"""
-    # Verify GPU
-    if cfg.gpu:
-        setup_gpu_script = Path(__file__).parent / 'setup-gpu-vfio'
-        result = run([str(setup_gpu_script), cfg.gpu], check=False)
+    # Verify every GPU before starting QEMU.
+    setup_gpu_script = Path(__file__).parent / 'setup-gpu-vfio'
+    for gpu in cfg.gpus:
+        result = run([str(setup_gpu_script), gpu], check=False)
         if result.returncode != 0:
-            sys.exit(f'ERROR: GPU not ready. Run: sudo {setup_gpu_script} --setup {cfg.gpu}')
+            sys.exit(f'ERROR: GPU {gpu} not ready. Run: sudo {setup_gpu_script} --setup {gpu}')
 
     # Verify model .tar files exist
     model_tar_file = None
@@ -654,7 +683,7 @@ def run_qemu(cfg: Config):
         cmdline += ' cocoon_debug'
     if cfg.fake_ton:
         cmdline += ' cocoon_fake_ton'
-    cmdline += ' cocoon_gpu' if cfg.gpu else ' modprobe.blacklist=nvidia'
+    cmdline += ' cocoon_gpu' if cfg.gpus else ' modprobe.blacklist=nvidia'
 
     cpu_vendor = this_cpu_vendor ()
 
@@ -674,7 +703,33 @@ def run_qemu(cfg: Config):
             print(f'Spec tree hash (SEV-SNP host-data): {spec_hash}')
         tee_obj = qemu_tee_object (cpu_vendor, spec_hash)
 
-    gpu_cmd = ['-device', f'vfio-pci,host={cfg.gpu},bus=pci.0,iommufd=iommufd0'] if cfg.gpu else []
+    # Q35 takes bytes and OVMF takes MiB. Leave both defaults intact without GPU passthrough.
+    mmio64_args = []
+    if cfg.gpus:
+        mmio64_args = ['-global', f'q35-pcihost.pci-hole64-size={GPU_MMIO64_WINDOW}',
+                       '-fw_cfg', f'name=opt/ovmf/X-PciMmio64Mb,string={GPU_MMIO64_WINDOW >> 20}']
+
+        # Keep the PCIe root ports fixed across GPU counts for TDX measured boot.
+        gpu_ports = []
+        for index in range(GPU_ROOT_PORT_COUNT):
+            gpu_ports += ['-device', f'pcie-root-port,id=pci.{index},bus=pcie.0,chassis={index + 1}']
+    else:
+        # Preserve the original measured PCIe layout for guests without GPUs.
+        gpu_ports = ['-device', 'pcie-root-port,id=pci.0,bus=pcie.0']
+
+    gpu_cmd = []
+    for index, gpu in enumerate(cfg.gpus):
+        gpu_cmd += ['-device', f'vfio-pci,host={gpu},bus=pci.{index},iommufd=iommufd0']
+
+    # TDX measures ACPI tables that distinguish populated PCIe ports from empty ones.
+    if cfg.node_type == 'worker' and cfg.gpus and not cfg.no_tee and cpu_vendor == CPUVendor.Intel:
+        for index in range(len(cfg.gpus), GPU_ROOT_PORT_COUNT):
+            gpu_cmd += [
+                '-device',
+                f'virtio-serial-pci,id=gpu-pad{index},max_ports=2,'
+                f'disable-legacy=on,bus=pci.{index},addr=0'
+            ]
+
     tar_cmd = ['-drive', f'readonly=on,file={model_tar_file},id=drivecache,if=none,index=3,werror=report',
                '-device', 'virtio-blk-pci,drive=drivecache,serial=model-tar',
                '-drive', f'readonly=on,file={model_verity_file},id=drivecacheverity,if=none,index=4,werror=report',
@@ -682,6 +737,7 @@ def run_qemu(cfg: Config):
 
     qemu = ['qemu-system-x86_64',
             '-machine', machine,
+            *mmio64_args,
             '-bios', str(ovmf),
             '-accel', 'kvm', '-cpu', 'host', '-smp', '32',
             '-vga', 'none',
@@ -689,7 +745,7 @@ def run_qemu(cfg: Config):
             '-object', 'memory-backend-ram,id=mem0,size=100G',
             '-device', f'vhost-vsock-pci,guest-cid={vsock_cid}',
             '-object', 'iommufd,id=iommufd0',
-            '-device', 'pcie-root-port,id=pci.0,bus=pcie.0',
+            *gpu_ports,
             '-drive',
             f'cache=writeback,file={cfg.image_dir}/image.img,readonly=on,id=drive1,if=none,index=1,werror=report',
             '-device', 'virtio-blk-pci,bootindex=1,drive=drive1,serial=root',
@@ -931,7 +987,8 @@ def parse_args():
     parser.add_argument('-d', '--debug', action='store_true')
     parser.add_argument('--instance', type=int)
     parser.add_argument('--persistent', help='Persistent disk image')
-    parser.add_argument('--gpu', help='GPU PCI address')
+    parser.add_argument('--gpu', action='append', metavar='PCI_ADDRESS',
+                        help=f'GPU PCI address, repeat or comma-separate for up to {GPU_ROOT_PORT_COUNT} GPUs per VM')
     parser.add_argument('--ssh-port', type=int)
     parser.add_argument('--vsock-cid', type=int)
     parser.add_argument('--tcp', action='append', type=int, default=[])

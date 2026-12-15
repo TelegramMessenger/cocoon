@@ -3,7 +3,7 @@ Description=TEE router
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/router -R 11001:localhost:11101@tee -R 11002:localhost:11102@any --serialize-info -C /etc/tee/tee
+ExecStart=/usr/bin/router -S 8116@tee -R 11001:localhost:11101@tee -R 11002:localhost:11102@any --serialize-info -C /etc/tee/tee
 StandardOutput=journal+console
 StandardError=journal+console
 

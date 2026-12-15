@@ -4,4 +4,4 @@ set -e
 DIR="$(dirname "$(readlink -f "$0")")"
 cd "$DIR"
 
-pipenv run python ./gpu_attest.py
+exec pipenv run python -u ./gpu_attest.py "$@"

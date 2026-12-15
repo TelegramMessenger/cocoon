@@ -16,7 +16,12 @@ First, you should enable TDX and prepare your GPU for confidential computing. Fo
 
 One straightforward way to prepare your hardware is to use the [Canonical guide](https://github.com/canonical/tdx), but it could be too specific for general use.
 
-You may also find the `./scripts/setup-gpu-vfio` script helpful to prepare your GPU for confidential computing. Run it without arguments to see usage instructions.
+> [!IMPORTANT]
+> For HGX shared partitions, **initialize the fabric before binding any GPU to VFIO**.
+> After each host boot, run `sudo ./scripts/setup-nvidia-fabric --init` while all GPUs are idle and bound to the NVIDIA driver.
+> This saves the PCI mapping and switches Fabric Manager to shared mode. Use `sudo ./scripts/setup-nvidia-fabric --list-partitions` to find the GPU group.
+
+Prepare each selected GPU with `sudo ./scripts/setup-gpu-vfio --setup PCI_ADDRESS`. If using a shared partition, run `sudo ./scripts/setup-nvidia-fabric --enable ID` after binding all selected GPUs to VFIO and before launching the worker.
 
 ## Quick Start
 
@@ -72,7 +77,7 @@ All options are set in `worker.conf` (INI format). See `worker.conf.example` for
 | `type` | Node type (always `worker` for workers) |
 | `model` | AI model to serve (e.g., `Qwen/Qwen3-0.6B`) |
 | `owner_address` | Your TON wallet address (receives payments) |
-| `gpu` | GPU PCI address (find with: `lspci \| grep -i nvidia`) |
+| `gpu` | One to eight distinct PCI addresses, separated by commas. Find them with `lspci \| grep -i nvidia`. |
 | `node_wallet_key` | Private key for revenue wallet (base64, keep private!) |
 | `hf_token` | Hugging Face token (get from [here](https://huggingface.co/settings/tokens)) |
 | `ton_config` | Path to TON network config file (see below) |
@@ -111,9 +116,21 @@ This is the address of the COCOON root smart contract on TON blockchain. It cont
 
 The correct address for the current network is included in the distribution's `worker.conf.example`.
 
+## Multiple GPUs in one worker
+
+For multi-GPU inference, use Blackwell GPUs with NVLink encryption and peer access between every pair. Hopper workers use one GPU each.
+
+Set `gpu = 0000:01:00.0, 0000:41:00.0` in `worker.conf` or repeat `--gpu` on the command line.
+
+```bash
+./scripts/cocoon-launch --gpu 0000:01:00.0 --gpu 0000:41:00.0 worker.conf
+```
+
+COCOON sets the tensor parallel size for SGLang and vLLM to the number of assigned GPUs, two in this example.
+
 ## Running Multiple Workers
 
-Use the `instance` option to run multiple workers on the same machine (one per GPU).
+Give each worker a distinct `instance` number and its own set of GPUs.
 
 Each instance automatically gets:
 - Unique ports (12000, 12010, 12020, ...)

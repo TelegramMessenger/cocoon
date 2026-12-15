@@ -7,5 +7,6 @@
 /image.*
 /image
 /OVMF.fd
+/OVMF.amdsev.fd
 /models
 /mkosi.tools.manifest

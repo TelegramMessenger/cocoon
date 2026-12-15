@@ -15,6 +15,7 @@ offering GPUs for computation
 
 - **Download**: [Latest worker release](https://ci.cocoon.org/cocoon-worker-release-latest.tar.xz) – Ready-to-run TEE image and setup scripts
 - **Setup Guide**: Instructions are included in the release archive ([preview here](scripts/dist-worker/README.md))
+- **[Multi-GPU workers](docs/gpu.md#multi-gpu-setup)** can run one model across up to eight Blackwell GPUs with encrypted NVLink. SGLang and vLLM use the assigned GPU count for tensor parallelism.
 
 **For Developers:**
 requiring secure AI compute
@@ -30,7 +31,7 @@ Anyone can verify the worker distribution by rebuilding from source. Note that t
 ./scripts/build-image prod
 
 # 2. Generate distribution
-./scripts/prepare-worker-dist ../cocoon-worker-dist
+./scripts/prepare-release prod ../cocoon-worker-dist
 
 # 3. Verify the TEE image matches the published release
 cd ../cocoon-worker-dist

@@ -25,8 +25,10 @@ dmesg | grep -i tdx
 # Should see messages about TDX initialization
 ```
 
-**Setup GPU:**
-- Use [`scripts/setup-gpu-vfio`](../scripts/setup-gpu-vfio) to configure GPU for passthrough
+**GPU setup**
+
+- On HGX hosts using shared partitions, [initialize the fabric](gpu.md#multi-gpu-setup) with `sudo ./scripts/setup-nvidia-fabric --init` **before binding any GPU to VFIO**.
+- Use [`scripts/setup-gpu-vfio`](../scripts/setup-gpu-vfio) to configure each selected GPU for passthrough.
 
 ## Quick Start
 

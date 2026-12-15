@@ -11,7 +11,8 @@ model = Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218:7e9d33bebf5518e0d
 # Required: Your TON wallet address (receives payments)
 owner_address = UQAuz15H1ZHrZ_psVrAra7HealMIVeFq0wguqlmFno1f3B-m
 
-# Required: Your GPU PCI address (find with: lspci | grep -i nvidia)
+# Required: Your GPU PCI address(es) (find with: lspci | grep -i nvidia)
+# For multiple GPUs in one VM, use: gpu = 0000:ab:00.0, 0000:cd:00.0
 gpu = 0000:ab:00.00
 
 # Required: Static secret to generate the revenue wallet. Keep private!
