@@ -141,18 +141,21 @@ def read_config(path):
 
 
 def config_argument(argv):
+    configured = None
     for index, arg in enumerate(argv):
-        if arg in ('-c', '--config'):
-            if index + 1 == len(argv):
-                raise ValueError(f'Missing Fabric Manager config path after {arg}')
-            return argv[index + 1]
-        if arg.startswith('--config='):
-            return arg.split('=', 1)[1]
-    return None
+        option, equals, value = arg.partition('=')
+        if option not in ('-c', '--config', '--fm-config-file'):
+            continue
+        if not equals:
+            value = argv[index + 1] if index + 1 < len(argv) else ''
+        if not value or value.startswith('-'):
+            raise ValueError(f'Missing Fabric Manager config path after {option}')
+        configured = value
+    return configured
 
 
 def check_service_config(path, state):
-    # NVIDIA's startup wrapper uses FM_CONFIG_FILE. Some units invoke the daemon directly.
+    # The wrapper's --fm-config-file overrides FM_CONFIG_FILE even when the service is stopped.
     env = dict(item.split('=', 1) for item in shlex.split(state.get('Environment', '')) if '=' in item)
     command = re.search(r'argv\[\]=(.*?) ;', state.get('ExecStart', ''))
     configured = config_argument(shlex.split(command[1])) if command else None
@@ -322,9 +325,10 @@ def configure_mode(path, mode, devices, running):
         pattern = rf'^[ \t]*{key}[ \t]*=.*$'
         text = (re.sub(pattern, f'{key}={value}', text, flags=re.MULTILINE)
                 if re.search(pattern, text, re.MULTILINE) else text.rstrip() + f'\n{key}={value}\n')
-    if text == original and running:
-        if mode == 1:
-            verify_shared_mode(current)
+    # Only shared mode can be confirmed here without restarting. On --reset
+    # the file may say automatic while the daemon still runs in shared mode.
+    if mode == 1 and text == original and running:
+        verify_shared_mode(current)
         return
     require_idle(devices)
     backup = None
@@ -487,7 +491,7 @@ def main():
     actions.add_argument('--init', action='store_true',
                          help='Save physical GPU IDs, then configure shared mode (FABRIC_MODE=1)')
     actions.add_argument('--reset', action='store_true',
-                         help='Restore automatic mode (FABRIC_MODE=0); keep the saved GPU map')
+                         help='Start or restart Fabric Manager in automatic mode (FABRIC_MODE=0) and keep the saved GPU map')
     actions.add_argument('--list-partitions', action='store_true',
                          help='List supported partitions, active state, and saved host PCI mappings')
     actions.add_argument('--enable', nargs='+', metavar='ID',

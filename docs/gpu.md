@@ -55,9 +55,14 @@ VFIO (Virtual Function I/O) allows TDX guest to access GPU hardware directly:
 
 # Prepare a GPU for passthrough
 sudo ./scripts/setup-gpu-vfio --setup 0000:01:00.0
+
+# Check the idle GPU as the user who will launch the worker
+./scripts/setup-gpu-vfio --verify 0000:01:00.0
 ```
 
 [`setup-gpu-vfio --setup`](../scripts/setup-gpu-vfio) enables CC, configures VFIO permissions and binds the GPU to `vfio-pci`. The launcher checks every selected GPU and stops if VFIO binding or CC mode cannot be verified.
+
+Non-root checks use [NVIDIA's VFIO backend](https://github.com/NVIDIA/gpu-admin-tools#mmio-through-vfio-pci). The worker user needs access to `/dev/vfio/vfio` and the GPU's `/dev/vfio/<group>` device. Setup prefers the `kvm` group when available. Set `VFIO_DEVICE_GROUP` during setup to choose another group. If an existing `gpu-admin-tools` checkout lacks `--mmio-access-type vfio`, update it before launching.
 
 After stopping the worker, run `sudo ./scripts/setup-gpu-vfio --restore 0000:01:00.0` to return the GPU to the host.
 
@@ -85,6 +90,8 @@ NVIDIA GPUs with CC support can generate hardware attestations similar to TDX:
 Implementation: [`reprodebian/gpu_attest/gpu_attest.py`](../reprodebian/gpu_attest/gpu_attest.py)
 
 GPU attestation runs at guest boot only. Before the worker starts, `nvidia-tee.service` lists the GPUs visible through NVML and requires the driver to report **Not Ready**. It verifies each GPU in a fresh process with a new nonce and requires exactly one claim matching that nonce and the GPU's attestation certificate. Missing results or duplicate GPU identities block startup.
+
+The guest checks the passthrough mode in each signed GPU report. A single Blackwell GPU may report single passthrough (SPT) or multiple passthrough (MPT). A single Hopper GPU must report SPT unless its report predates the feature flag. For a multi-GPU guest, every Blackwell GPU must report MPT. Mixed modes and PPCIe block startup.
 
 After every GPU passes, the guest checks the visible UUIDs and architectures again and verifies CC mode and NVLink connectivity locally. The service confirms the driver is still **Not Ready**, sets it to **Ready** and reads the state back. A failed or unexpected readiness check blocks worker startup. The service never clears readiness.
 
@@ -174,6 +181,8 @@ For shared partitions on HGX, start with all GPUs idle and bound to the NVIDIA d
 For `--init` and `--reset`, `--config` must point to the file used by `nvidia-fabricmanager.service`. Fabric Manager can still be initializing after systemd reports it as running. In shared mode, the helper checks for supported partitions immediately. It retries temporary connection and readiness errors once per second for up to 30 seconds.
 
 On HGX B200, the first start after switching from automatic to shared mode can return an empty list even after the fabric is configured. On this transition, the first successful query with an empty list triggers an immediate GPU idle check and one more restart in shared mode. After that restart, `--init` allows up to 30 seconds for partitions to appear. Running `--init` again with shared mode already configured and running does not restart the service.
+
+To restore automatic mode, stop all GPU workloads and run `sudo ./scripts/setup-nvidia-fabric --reset`. The helper checks that all GPUs are idle, then starts or restarts Fabric Manager even if the file already contains `FABRIC_MODE=0`. It keeps the saved GPU map.
 
 If startup or verification fails after a mode change, the helper stops Fabric Manager, restores the previous config and starts the service again only if it was running before. If it cannot confirm that the GPUs are idle or the service has stopped, it leaves the new config in place and reports where it saved the previous one.
 

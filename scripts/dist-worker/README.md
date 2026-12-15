@@ -23,6 +23,8 @@ One straightforward way to prepare your hardware is to use the [Canonical guide]
 
 Prepare each selected GPU with `sudo ./scripts/setup-gpu-vfio --setup PCI_ADDRESS`. If using a shared partition, run `sudo ./scripts/setup-nvidia-fabric --enable ID` after binding all selected GPUs to VFIO and before launching the worker.
 
+Run `./scripts/setup-gpu-vfio --verify PCI_ADDRESS` as the worker user while the GPU is idle. Non-root verification requires [gpu-admin-tools with VFIO support](https://github.com/NVIDIA/gpu-admin-tools#mmio-through-vfio-pci) and access to the GPU's VFIO group device. Setup prefers the `kvm` group when available.
+
 ## Quick Start
 
 1. Download the COCOON worker distribution:

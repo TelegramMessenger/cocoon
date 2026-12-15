@@ -11,6 +11,9 @@ import os
 import sys
 import traceback
 
+HOPPER_ARCH = 9
+BLACKWELL_ARCH = 10
+
 
 def log(message):
     print(f"[gpu_attest] {message}", flush=True)
@@ -38,10 +41,8 @@ def check_nvlink_topology(nvml, attested):
     # nvml.h mode values. The pinned R550 Python binding predates the NVLE
     # constant, but exposes the required settings API.
     nvle_mode = 2
-    hopper_arch = 9
-    blackwell_arch = 10
     architectures = set(attested.values())
-    if architectures not in ({hopper_arch}, {blackwell_arch}):
+    if architectures not in ({HOPPER_ARCH}, {BLACKWELL_ARCH}):
         raise RuntimeError("NVLink checks require a homogeneous Hopper or Blackwell GPU group")
     expected_uuids = list(attested)
     log(f"Attested GPU inventory: count={len(expected_uuids)}, architectures={sorted(architectures)}, UUIDs={expected_uuids}")
@@ -76,7 +77,7 @@ def check_nvlink_topology(nvml, attested):
             raise RuntimeError("A single GPU requires ordinary CC mode, not a multi-GPU mode")
         log(f"GPU {expected_uuids[0]}: production CC enabled; no inter-GPU NVLink required")
         return
-    if architectures == {hopper_arch}:
+    if architectures == {HOPPER_ARCH}:
         raise RuntimeError("Hopper supports single-GPU CC only; multi-GPU/PPCIe mode is not supported")
     if settings.ccFeature != 1 or settings.multiGpuMode != nvle_mode:
         raise RuntimeError(f"Blackwell requires CC and NVLink encryption (NVLE); driver reports mode {settings.multiGpuMode}")
@@ -169,7 +170,7 @@ def attest_gpu(index, uuid, result):
         NvmlHandler.close_nvml()
 
     ueid = validate_gpu_token(client, gpu, nonce.hex())
-    result.send((gpu.get_gpu_architecture(), ueid))
+    result.send((gpu.get_gpu_architecture(), ueid, attested_gpu_mode(gpu)))
 
 
 def validate_gpu_token(client, gpu, nonce):
@@ -184,7 +185,9 @@ def validate_gpu_token(client, gpu, nonce):
     if set(claims) != {"GPU-0"}:
         raise RuntimeError(f"GPU {uuid}: expected exactly one local GPU claim")
 
-    ueid = str(gpu.get_attestation_cert_chain()[0].get_serial_number())
+    # nvtrust's OCSP check converts the PyOpenSSL chain to cryptography in place.
+    leaf = gpu.get_attestation_cert_chain()[0]
+    ueid = str(leaf.serial_number if hasattr(leaf, "serial_number") else leaf.get_serial_number())
     with open(os.path.join(os.path.dirname(__file__), "attest_policy.json")) as json_file:
         policy = json.load(json_file)
     rules = policy["authorization-rules"]
@@ -193,6 +196,23 @@ def validate_gpu_token(client, gpu, nonce):
     if client.validate_token(json.dumps(policy), token) is not True:
         raise RuntimeError(f"GPU {uuid}: attestation token policy validation failed")
     return ueid
+
+
+def attested_gpu_mode(gpu):
+    from verifier.attestation import AttestationReport
+    from verifier.config import GPU_ARCHITECTURE_MAP
+
+    # Claims v3 omit the mode. Reparse the same cached report nvtrust verified.
+    settings = GPU_ARCHITECTURE_MAP[gpu.get_gpu_architecture()]
+    report = AttestationReport(gpu.get_attestation_report(), settings)
+    opaque = report.get_response_message().get_opaque_data()
+    mode = opaque.get_data("OPAQUE_FIELD_ID_FEATURE_FLAG")
+    if mode == b"":
+        # The feature flag was introduced in opaque data version 1.
+        if opaque.get_data("OPAQUE_FIELD_ID_OPAQUE_DATA_VERSION") in (b"", 0):
+            return None
+        raise RuntimeError(f"GPU {gpu.get_uuid()}: missing passthrough mode in attestation report")
+    return mode
 
 
 def attest_gpus(uuids):
@@ -218,12 +238,21 @@ def attest_gpus(uuids):
                 raise RuntimeError(f"GPU {uuid}: verifier returned no result (exit status {worker.exitcode})")
             if worker.exitcode != 0:
                 raise RuntimeError(f"GPU {uuid}: verifier exited with status {worker.exitcode}")
-        architecture, ueid = result
+        architecture, ueid, mode = result
         if ueid in ueids:
             raise RuntimeError(f"GPU {uuid}: duplicate attestation certificate identity")
+        # Blackwell can report MPT even when only one GPU is assigned.
+        if len(uuids) == 1:
+            expected_modes = ("SPT", "MPT") if architecture == BLACKWELL_ARCH else ("SPT",)
+        else:
+            expected_modes = ("MPT",)
+        legacy_hopper = len(uuids) == 1 and architecture == HOPPER_ARCH and mode is None
+        if not legacy_hopper and mode not in expected_modes:
+            raise RuntimeError(f"GPU {uuid}: expected attested passthrough mode {' or '.join(expected_modes)}, "
+                               f"got {mode or 'no mode'}")
         ueids.add(ueid)
         attested[uuid] = architecture
-        log(f"GPU {uuid}: evidence and token policy verified")
+        log(f"GPU {uuid}: evidence and token policy verified, passthrough mode={mode or 'legacy Hopper'}")
 
     return attested
 
