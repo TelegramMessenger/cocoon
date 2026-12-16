@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Check a model config and select the settings for a number of GPUs.
+
+Runs in the guest on cocoon.json from the model archive, and on the host when the archive is built and launched.
+"""
+import argparse
+import json
+import re
+import sys
+
+MAX_GPUS = 8
+# Used for model archives without a config
+DEFAULTS = {'engine': 'sglang', 'max_active_requests': 60, 'args': []}
+# Set by run-<engine>; --config could set any of them from a file
+RESERVED_FLAGS = {
+    'sglang': ('--model', '--model-path', '--served-model-name', '--host', '--port', '--config',
+               '--tp', '--tp-size', '--tensor-parallel-size'),
+    'vllm': ('--model', '--served-model-name', '--host', '--port', '--config', '-tp', '--tensor-parallel-size'),
+}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ConfigError(f'duplicate fields among {[key for key, _ in pairs]}')
+    return result
+
+
+def check_fields(where, value, required, optional=()):
+    if not isinstance(value, dict):
+        raise ConfigError(f'{where} must be an object')
+    missing = set(required) - set(value)
+    unknown = set(value) - set(required) - set(optional)
+    if missing:
+        raise ConfigError(f'{where}: missing {sorted(missing)}')
+    if unknown:
+        raise ConfigError(f'{where}: unknown {sorted(unknown)}')
+
+
+def flags(args):
+    return {arg.split('=', 1)[0].replace('_', '-') for arg in args if re.match(r'--?[A-Za-z]', arg)}
+
+
+def check_args(where, engine, args):
+    if not isinstance(args, list) or not all(isinstance(arg, str) and arg and arg.isprintable() for arg in args):
+        raise ConfigError(f'{where} must be a list of non-empty strings without control characters')
+    if args and not flags(args[:1]):
+        raise ConfigError(f'{where} must start with a flag, got {args[0]!r}')
+    for flag in sorted(flags(args)):
+        # Engines accept unambiguous prefixes of long flags
+        if flag in RESERVED_FLAGS[engine] or any(
+                flag.startswith('--') and reserved.startswith(flag) for reserved in RESERVED_FLAGS[engine]):
+            raise ConfigError(f'{where}: {flag} is set by the worker')
+
+
+def parse(text):
+    try:
+        config = json.loads(text, object_pairs_hook=unique_keys)
+    except ValueError as error:
+        raise ConfigError(f'invalid JSON: {error}')
+
+    check_fields('config', config, ('engine', 'gpus'), ('args',))
+    engine = config['engine']
+    if not isinstance(engine, str) or engine not in RESERVED_FLAGS:
+        raise ConfigError(f'engine must be one of {sorted(RESERVED_FLAGS)}')
+    common_args = config.get('args', [])
+    check_args('args', engine, common_args)
+
+    if not isinstance(config['gpus'], dict) or not config['gpus']:
+        raise ConfigError('gpus must be a non-empty object')
+    for count, section in config['gpus'].items():
+        where = f'gpus.{count}'
+        if count not in map(str, range(1, MAX_GPUS + 1)):
+            raise ConfigError(f'{where}: GPU count must be from 1 to {MAX_GPUS}')
+        check_fields(where, section, ('max_active_requests',), ('args',))
+        limit = section['max_active_requests']
+        if type(limit) is not int or not 0 < limit < 1 << 31:
+            raise ConfigError(f'{where}.max_active_requests must be a positive integer')
+        check_args(f'{where}.args', engine, section.get('args', []))
+        repeated = flags(common_args) & flags(section.get('args', []))
+        if repeated:
+            raise ConfigError(f'{where}.args repeats {sorted(repeated)} from args')
+    return config
+
+
+def select(config, gpus):
+    if not 1 <= gpus <= MAX_GPUS:
+        raise ConfigError(f'unsupported number of GPUs: {gpus}')
+    if config is None:
+        return {**DEFAULTS, 'gpus': gpus}
+    section = config['gpus'].get(str(gpus))
+    if section is None:
+        raise ConfigError(f'the model is not configured for {gpus} GPU(s), only for {sorted(config["gpus"])}')
+    return {
+        'engine': config['engine'],
+        'gpus': gpus,
+        'max_active_requests': section['max_active_requests'],
+        'args': config.get('args', []) + section.get('args', []),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('config', help='Path to the config, or - for stdin')
+    parser.add_argument('--gpus', type=int, help='Print the settings for this number of GPUs')
+    parser.add_argument('--allow-missing', action='store_true', help='Use the defaults if there is no config file')
+    args = parser.parse_args()
+    try:
+        config = None
+        try:
+            if args.config == '-':
+                config = parse(sys.stdin.buffer.read().decode())
+            else:
+                with open(args.config, encoding='utf-8') as file:
+                    config = parse(file.read())
+        except FileNotFoundError:
+            if not args.allow_missing:
+                raise
+        if args.gpus is not None:
+            print(json.dumps(select(config, args.gpus)))
+    except (ConfigError, OSError, UnicodeDecodeError) as error:
+        sys.exit(f'ERROR: model config: {error}')
+
+
+if __name__ == '__main__':
+    main()

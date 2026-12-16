@@ -128,7 +128,7 @@ Set `gpu = 0000:01:00.0, 0000:41:00.0` in `worker.conf` or repeat `--gpu` on the
 ./scripts/cocoon-launch --gpu 0000:01:00.0 --gpu 0000:41:00.0 worker.conf
 ```
 
-COCOON sets the tensor parallel size for SGLang and vLLM to the number of assigned GPUs, two in this example.
+COCOON sets the tensor parallel size for SGLang and vLLM to the number of assigned GPUs, two in this example. A model with a config in `models/` runs only on the numbers of GPUs listed there.
 
 ## Running Multiple Workers
 

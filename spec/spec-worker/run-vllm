@@ -1,0 +1,20 @@
+#!/bin/bash
+# run-vllm IMAGE CONTAINER MODEL_NAME - run the engine with the settings selected by init
+set -euo pipefail
+
+image="$1"
+container="$2"
+model_name="$3"
+settings=/run/spec/engine.json
+
+gpus=$(jq -er '.gpus' "$settings")
+# model-config rejects control characters, so there is one argument per line
+args=()
+while IFS= read -r arg; do
+    args+=("$arg")
+done < <(jq -r '.args[]' "$settings")
+
+exec docker run --rm --gpus all --name "$container" -v /mnt/model:/model -p 127.0.0.1:8000:8000 --ipc=host \
+  "$image" \
+  --tensor-parallel-size "$gpus" \
+  --model /model --served-model-name "$model_name" --enable-prompt-tokens-details "${args[@]}"

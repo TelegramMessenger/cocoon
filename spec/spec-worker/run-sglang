@@ -1,0 +1,20 @@
+#!/bin/bash
+# run-sglang IMAGE CONTAINER MODEL_NAME - run the engine with the settings selected by init
+set -euo pipefail
+
+image="$1"
+container="$2"
+model_name="$3"
+settings=/run/spec/engine.json
+
+gpus=$(jq -er '.gpus' "$settings")
+# model-config rejects control characters, so there is one argument per line
+args=()
+while IFS= read -r arg; do
+    args+=("$arg")
+done < <(jq -r '.args[]' "$settings")
+
+exec docker run --rm --gpus all --name "$container" -v /mnt/model:/model -p 127.0.0.1:8000:8000 --ipc=host \
+  --entrypoint=python3 "$image" -m sglang.launch_server \
+  --tensor-parallel-size "$gpus" --trust-remote-code --host 0.0.0.0 --port 8000 \
+  --model /model --served-model-name "$model_name" --enable-cache-report "${args[@]}"

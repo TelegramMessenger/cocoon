@@ -11,16 +11,26 @@ MODEL_VERITY_HASH=$(cat /run/spec/model.verity_hash)
 time veritysetup open /dev/disk/by-id/virtio-model-tar model.tar /dev/disk/by-id/virtio-model-tar-verity $MODEL_VERITY_HASH
 time fuse-archive -o nocache /dev/mapper/model.tar /mnt/model
 
+# Select engine settings: cocoon.json is covered by the model hash, the number of GPUs is counted here, not told by the host
+GPUS=1
+if grep -qw cocoon_gpu /proc/cmdline; then
+    GPUS=$(nvidia-smi --query-gpu=index --format=csv,noheader | wc -l)
+fi
+/spec/model-config --allow-missing --gpus "$GPUS" /mnt/model/cocoon.json > /run/spec/engine.json
+ENGINE=$(jq -er .engine /run/spec/engine.json)
+MAX_ACTIVE_REQUESTS=$(jq -er .max_active_requests /run/spec/engine.json)
+# system.vars take precedence over runtime.vars, which come from the host
+echo "MAX_ACTIVE_REQUESTS=$MAX_ACTIVE_REQUESTS" >> /run/system.vars
+
 # Render worker config with runtime values
 cocoon-render-config worker-config.json
 
 # Render ton config
 cocoon-render-ton-config
 
-BACKEND=sglang
-cocoon-render-config cocoon-$BACKEND.service
+cocoon-render-config cocoon-$ENGINE.service
 
 systemctl enable /spec/cocoon-router.service
 systemctl enable /spec/cocoon-worker-runner.service
-systemctl enable /run/spec/cocoon-$BACKEND.service
-systemctl start cocoon-router.service cocoon-worker-runner.service cocoon-$BACKEND.service
+systemctl enable /run/spec/cocoon-$ENGINE.service
+systemctl start cocoon-router.service cocoon-worker-runner.service cocoon-$ENGINE.service

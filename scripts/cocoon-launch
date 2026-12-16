@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from enum import Enum
@@ -68,6 +69,21 @@ def build_model_if_needed(model_spec: str) -> ModelBuild:
     commit, verity_hash = rest.split(':', 1)
 
     return ModelBuild(name=model_name, commit=commit, verity_hash=verity_hash, tar_path=tar_path)
+
+
+def check_model_config(tar_path: str, gpus: int):
+    """Fail before launch on what the guest would reject. build-model puts cocoon.json first in the archive."""
+    with tarfile.open(tar_path) as tar:
+        first = tar.next()
+        if first is None or first.name != './cocoon.json':
+            print('Model has no config, using the defaults')
+            return
+        config = tar.extractfile(first).read()
+    checker = Path(__file__).parent.parent / 'spec/spec-worker/model-config'
+    result = run([str(checker), '--gpus', str(gpus), '-'], input=config, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        sys.exit(1)
+    print(f'Model config for {gpus} GPU(s): {result.stdout.decode().strip()}')
 
 
 @dataclass
@@ -176,6 +192,8 @@ class Config:
                 # Build model and get metadata
                 build = build_model_if_needed(self.model)
 
+                check_model_config(build.tar_path, max(1, len(self.gpus)))
+
                 # Store in config for later use
                 self.model_tar_path = build.tar_path
                 self.model_commit = build.commit
@@ -192,8 +210,6 @@ class Config:
         if self.node_type == 'client':
             vars.setdefault('CLIENT_HTTP_PORT', 10000 + offset)
             vars.setdefault('CLIENT_RPC_PORT', 10001 + offset)
-        if self.node_type == 'worker':
-            vars.setdefault('TENSOR_PARALLEL_SIZE', str(max(1, len(self.gpus))))
 
         if self.owner_address:
             vars.setdefault('OWNER_ADDRESS', self.owner_address)
@@ -896,6 +912,7 @@ def run_local_all(cfg):
             'DISK_PATH': '/tmp',
             'MODEL_COMMIT': 'abc123def456',
             'MODEL_VERITY_HASH': '0000000000000000000000000000000000000000000000000000000000000000',
+            'MAX_ACTIVE_REQUESTS': 60,
             'IS_DEBUG': int(cfg.test),
         })
         if node_type == 'worker':

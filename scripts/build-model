@@ -2,7 +2,8 @@
 # build-model - Download and build a model from HF
 #
 # Logic:
-#   1. Skip tar creation if .tar exists
+#   0. Take the model config from models/<model>.json if it exists
+#   1. Skip tar creation if .tar exists for this commit and config
 #   2. Skip veritysetup if .hash exists
 #   3. Verify hash is it is passed in model name
 #   4. Output: model@commit:hash /path/to/tar
@@ -75,15 +76,12 @@ pip install huggingface_hub==2.7.0 >/dev/null || {
     exit 1
 }
 
-MODEL_DIR="models/$MODEL_PATH"
-mkdir -p "$MODEL_DIR"
-
-if [[ -z "$COMMIT" ]]; then
-    COMMIT=$(python3 - "$MODEL" <<-'PY'
+if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+    COMMIT=$(python3 - "$MODEL" "$COMMIT" <<-'PY'
 	from huggingface_hub import HfApi
 	import sys
 	api = HfApi()
-	info = api.repo_info(sys.argv[1], repo_type='model')
+	info = api.repo_info(sys.argv[1], repo_type='model', revision=sys.argv[2] or None)
 	print(info.sha, end="")
 	PY
     ) || { echo "Failed to determine commit via HuggingFace API" >&2; exit 1; }
@@ -91,7 +89,22 @@ fi
 
 OUTPUT_DIR="$REPO_ROOT/images"
 mkdir -p "$OUTPUT_DIR"
-OUTPUT_TAR="$OUTPUT_DIR/$MODEL_PATH.tar"
+OUTPUT_TAR="$OUTPUT_DIR/$MODEL_PATH@$COMMIT"
+MODEL_DIR="$REPO_ROOT/reprodebian/models/$MODEL_PATH/$COMMIT"
+
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+MODEL_CONFIG="$REPO_ROOT/models/$MODEL_PATH.json"
+CONFIG_ARGS=()
+if [[ -f "$MODEL_CONFIG" ]]; then
+    echo "Using model config $MODEL_CONFIG" >&2
+    install -m 644 "$MODEL_CONFIG" "$TMP_DIR/cocoon.json"
+    "$REPO_ROOT/spec/spec-worker/model-config" "$TMP_DIR/cocoon.json"
+    CONFIG_ARGS=(-C "$TMP_DIR" ./cocoon.json)
+    OUTPUT_TAR+="+$(sha256sum "$TMP_DIR/cocoon.json" | cut -c1-16)"
+fi
+OUTPUT_TAR+=".tar"
 
 # Check if tar already exists - skip download and tar creation
 if [[ -f "$OUTPUT_TAR" ]]; then
@@ -101,13 +114,20 @@ else
     rm -f "${OUTPUT_TAR}.hash" "${OUTPUT_TAR}.verity"
     
     echo "Downloading model '$MODEL' at revision '$COMMIT'..." >&2
+    mkdir -p "$MODEL_DIR"
     hf download "$MODEL" --revision "$COMMIT" --local-dir "$MODEL_DIR" >&2
 
     rm -rf "$MODEL_DIR/.cache" 2>/dev/null || true
 
+    # The guest would take it for our config
+    if [[ -e "$MODEL_DIR/cocoon.json" ]]; then
+        echo "Error: model repository already contains cocoon.json" >&2
+        exit 1
+    fi
+
     TMP_TAR="${OUTPUT_TAR}.tmp"
 
-    LC_ALL=C "$TAR_CMD" -cf "$TMP_TAR" -C "$MODEL_DIR" . \
+    LC_ALL=C "$TAR_CMD" -cf "$TMP_TAR" ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} -C "$MODEL_DIR" . \
         --sort=name --format=posix \
         --pax-option='exthdr.name=%d/PaxHeaders/%f' \
         --pax-option='delete=atime,delete=ctime' \
@@ -147,6 +167,9 @@ fi
 # Fail only if user provided hash and it mismatches
 if [[ -n "$HASH" && "$HASH" != "$ACTUAL_HASH" ]]; then
     echo "Hash mismatch! Expected: $HASH, Got: $ACTUAL_HASH" >&2
+    if [[ -f "$MODEL_CONFIG" ]]; then
+        echo "The hash covers $MODEL_CONFIG, check that it is the version the hash was published for" >&2
+    fi
     exit 1
 fi
 

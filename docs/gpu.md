@@ -148,10 +148,39 @@ Models are built using [`scripts/build-model`](../scripts/build-model):
 4. Outputs: `model@commit:hash /path/to/tar`
 
 **Caching and concurrency:**
-- Skips tar creation if `.tar` exists
+- Skips tar creation if `.tar` exists for the same commit and model config
 - Skips verity generation if `.hash` exists
 - Per-model locking allows concurrent builds of different models
 - Atomic writes prevent corruption on Ctrl-C
+
+### Model config
+
+A model can have a config with its engine settings in `models/<model>.json`, where every character of the model name except letters and digits is replaced with `_`, for example `models/Qwen_Qwen3_8B.json`. `build-model` puts it into the archive as `cocoon.json`, so the settings are covered by the model hash. An operator cannot change them, and a new config means a new model hash in the root contract.
+
+```json
+{
+  "engine": "sglang",
+  "args": ["--reasoning-parser", "qwen3"],
+  "gpus": {
+    "1": {"max_active_requests": 60, "args": ["--context-length", "32768"]},
+    "4": {"max_active_requests": 200}
+  }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `engine` | `sglang` or `vllm`. One engine per model |
+| `args` | Optional engine arguments for any number of GPUs |
+| `gpus` | Settings for each supported number of GPUs, from 1 to 8 |
+| `gpus.N.max_active_requests` | Number of requests the worker accepts at once |
+| `gpus.N.args` | Optional engine arguments added after `args`. A flag cannot be in both lists |
+
+The guest counts the GPUs itself and does not start the worker if the config has no section for that number. `cocoon-launch` makes the same check before launch. Unknown fields are errors. The worker sets the address, port, model path, served model name and tensor parallel size, so `args` cannot contain them. The engine version is fixed in the worker spec.
+
+A model without a config runs on SGLang with 60 requests and any number of GPUs. Its hash is the same as before configs were introduced.
+
+Check a config with `./spec/spec-worker/model-config models/<model>.json`. Add `--gpus N` to print the settings for `N` GPUs.
 
 **How a worker proves the correct model:**
 
