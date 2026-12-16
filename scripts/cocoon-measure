@@ -176,8 +176,8 @@ def tdx_acpi_digests(qemu: str, fwcfg_dump: Path, ovmf: Path, kernel: Path, node
 
 def tdx_rtmr3_events(test: bool, spec_tree_hash: str) -> list[str]:
     """The attest_log calls of reprodebian/cocoon-init/cocoon-init-tdx, in order"""
-    events = ['cocoon:cocoon_debug'] if test else []
-    return events + [f'cocoon:spec.tree={spec_tree_hash}', 'cocoon:tdx_inited']
+    debug = ['cocoon:cocoon_debug'] if test else []
+    return [f'cocoon:spec.tree={spec_tree_hash}', *debug, 'cocoon:tdx_inited']
 
 
 def main():

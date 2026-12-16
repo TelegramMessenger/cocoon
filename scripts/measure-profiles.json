@@ -14,8 +14,9 @@
     {"cpu": "turin-dense", "cpu_signature": "0x00b10f10", "sev_features": "0x1"}
   ],
   "tdx": [
-    {"qemu_version": "11.1.2"},
     {"qemu_version": "11.1.3"},
-    {"qemu_version": "11.0.5"}
+    {"qemu_version": "11.0.5"},
+    {"qemu_version": "10.2.4"},
+    {"qemu_version": "10.1.5"}
   ]
 }
