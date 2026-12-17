@@ -72,6 +72,9 @@ cp scripts/setup-nvidia-fabric "$DIST_DIR/scripts/"
 cp scripts/build-model "$DIST_DIR/scripts/"
 chmod +x "$DIST_DIR/scripts"/*
 
+# The SEV-SNP launcher computes HOST_DATA with the same script as the guest.
+install -Dm755 reprodebian/cocoon-init/cocoon-prepare-spec "$DIST_DIR/reprodebian/cocoon-init/cocoon-prepare-spec"
+
 # Copy host binaries (extracted during build-image)
 mkdir -p "$DIST_DIR/bin"
 for binary in health-client seal-server enclave.signed.so; do
