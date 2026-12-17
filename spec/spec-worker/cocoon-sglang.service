@@ -5,7 +5,7 @@ After=docker.service
 
 [Service]
 ExecStartPre=/usr/bin/docker pull lmsysorg/sglang:v0.5.10.post1-cu130-runtime@sha256:715c461258624eae38124dcb1e1f620cbe307594fd3403ab92caf1b7017afd0f
-ExecStart=/spec/run-sglang lmsysorg/sglang:v0.5.10.post1-cu130-runtime@sha256:715c461258624eae38124dcb1e1f620cbe307594fd3403ab92caf1b7017afd0f %n $MODEL_NAME
+ExecStart=/spec/run-engine lmsysorg/sglang:v0.5.10.post1-cu130-runtime@sha256:715c461258624eae38124dcb1e1f620cbe307594fd3403ab92caf1b7017afd0f %n $MODEL_NAME
 ExecStop=-/usr/bin/docker stop %n
 
 TimeoutStartSec=2h

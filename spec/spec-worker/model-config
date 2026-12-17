@@ -11,7 +11,7 @@ import sys
 MAX_GPUS = 8
 # Used for model archives without a config
 DEFAULTS = {'engine': 'sglang', 'max_active_requests': 60, 'args': []}
-# Set by run-<engine>; --config could set any of them from a file
+# Set by run-engine. --config could set any of them from a file.
 RESERVED_FLAGS = {
     'sglang': ('--model', '--model-path', '--served-model-name', '--host', '--port', '--config',
                '--tp', '--tp-size', '--tensor-parallel-size'),

@@ -5,7 +5,7 @@ After=docker.service
 
 [Service]
 ExecStartPre=/usr/bin/docker pull vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
-ExecStart=/spec/run-vllm vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484 %n $MODEL_NAME
+ExecStart=/spec/run-engine vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484 %n $MODEL_NAME
 ExecStop=-/usr/bin/docker stop %n
 
 TimeoutStartSec=2h
