@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Run the inference engine with the settings selected by /spec/init."""
+import json
+import os
+import sys
+
+image, container, model_name = sys.argv[1:]
+with open('/run/spec/engine.json', encoding='utf-8') as file:
+    settings = json.load(file)
+
+command = [
+    'docker', 'run', '--rm', '--gpus', 'all', '--name', container,
+    '-v', '/mnt/model:/model', '-p', '127.0.0.1:8000:8000', '--ipc=host',
+]
+parallel = ['--tensor-parallel-size', str(settings['gpus'])]
+model = ['--model', '/model', '--served-model-name', model_name]
+
+if settings['engine'] == 'sglang':
+    command += ['--entrypoint=python3', image, '-m', 'sglang.launch_server',
+                *parallel, '--trust-remote-code', '--host', '0.0.0.0', '--port', '8000',
+                *model, '--enable-cache-report']
+elif settings['engine'] == 'vllm':
+    command += [image, *parallel, *model, '--enable-prompt-tokens-details']
+else:
+    sys.exit(f"Unsupported engine: {settings['engine']}")
+
+os.execvp('docker', command + settings['args'])

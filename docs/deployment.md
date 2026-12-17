@@ -70,9 +70,10 @@ Models are built separately and verified with dm-verity (see [Model Validation](
 ./scripts/build-model Qwen/Qwen3-0.6B
 
 # Generates files: 
-# - images/Qwen_Qwen3_0_6B.tar
-# - images/Qwen_Qwen3_0_6B.verity
-# - images/Qwen_Qwen3_0_6B.hash
+# - images/Qwen_Qwen3_0_6B@<commit>.tar
+# - images/Qwen_Qwen3_0_6B@<commit>.tar.verity
+# - images/Qwen_Qwen3_0_6B@<commit>.tar.hash
+# With a model config the name also contains +<config hash>
 
 # Output:
 # <model_name>:<model_commit>:<verity_hash> <tar_path>

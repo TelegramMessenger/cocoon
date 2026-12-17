@@ -69,7 +69,7 @@ td::Result<OVMF> OVMF::open(td::CSlice path) {
         td::uint32 size, base;
         TRY_STATUS(fetch_end(size, bytes));
         TRY_STATUS(fetch_end(base, bytes));
-        ft.sev_hashes = footer_table::SEV_hashes{size, base};
+        ft.sev_hashes = footer_table::SEV_hashes{base, size};
 
         continue;
       }
@@ -80,7 +80,7 @@ td::Result<OVMF> OVMF::open(td::CSlice path) {
         td::uint32 size, base;
         TRY_STATUS(fetch_end(size, bytes));
         TRY_STATUS(fetch_end(base, bytes));
-        ft.sev_secret_block = footer_table::SEV_secret_block{size, base};
+        ft.sev_secret_block = footer_table::SEV_secret_block{base, size};
 
         continue;
       }

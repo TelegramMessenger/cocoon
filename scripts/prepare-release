@@ -72,6 +72,9 @@ cp scripts/setup-nvidia-fabric "$DIST_DIR/scripts/"
 cp scripts/build-model "$DIST_DIR/scripts/"
 chmod +x "$DIST_DIR/scripts"/*
 
+# The SEV-SNP launcher computes HOST_DATA with the same script as the guest.
+install -Dm755 reprodebian/cocoon-init/cocoon-prepare-spec "$DIST_DIR/reprodebian/cocoon-init/cocoon-prepare-spec"
+
 # Copy host binaries (extracted during build-image)
 mkdir -p "$DIST_DIR/bin"
 for binary in health-client seal-server enclave.signed.so; do
@@ -86,9 +89,22 @@ cp -r spec/spec-proxy "$DIST_DIR/spec/"
 cp -r spec/fake-ton "$DIST_DIR/spec/"
 cp spec/mainnet-base-ton-config.json "$DIST_DIR/spec/" 2>/dev/null || true
 
+# Copy model configs
+if [[ -d models ]]; then
+    cp -r models "$DIST_DIR/"
+fi
+
 # Copy image files (including OVMF.fd for reproducible TEE measurement)
 mkdir -p "$DIST_DIR/images/$BUILD_TYPE"
 cp "$IMAGE_SRC"/{image.img,image.vmlinuz,image.initrd,image.cmdline,OVMF.fd,OVMF.amdsev.fd} "$DIST_DIR/images/$BUILD_TYPE/"
+
+# Compute TEE image hashes for every launch profile
+MEASURE_ARGS=(--image-dir "$IMAGE_SRC" -o "$DIST_DIR/image-hashes.json")
+[[ "$BUILD_TYPE" == "test" ]] && MEASURE_ARGS+=(--test)
+[[ -n "${SEV_INFO:-}" ]] && MEASURE_ARGS+=(--sev-info "$SEV_INFO")
+[[ -n "${TDX_INFO:-}" ]] && MEASURE_ARGS+=(--tdx-info "$TDX_INFO")
+[[ -n "${FWCFG_DUMP:-}" ]] && MEASURE_ARGS+=(--fwcfg-dump "$FWCFG_DUMP")
+scripts/cocoon-measure "${MEASURE_ARGS[@]}"
 
 # Copy distribution templates
 cp scripts/dist-worker/worker.conf.example "$DIST_DIR/"

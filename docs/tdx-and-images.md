@@ -133,7 +133,7 @@ After this initialization:
 
 [`cocoon-prepare-spec`](../reprodebian/cocoon-init/cocoon-prepare-spec) hashes the worker's `init` script, service templates and other static files. Changing a template changes the spec hash recorded in RTMR[3].
 
-The spec hash excludes `/spec/runtime/`, which contains `runtime.vars` and the TON network configuration. For [multi-GPU workers](gpu.md#multi-gpu-setup), the launcher writes `TENSOR_PARALLEL_SIZE` to `runtime.vars`. Changing that value alone leaves the spec hash unchanged. The TDX image hash also depends on the ACPI tables measured into RTMR[0].
+The spec hash excludes `/spec/runtime/`, which contains `runtime.vars` and the TON network configuration. Engine settings of a model come from its [config](gpu.md#model-config) inside the model archive, so they change the model hash and not the image hash. The TDX image hash also depends on the ACPI tables measured into RTMR[0].
 
 ## TDX Attestation (Quotes)
 

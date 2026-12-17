@@ -4,8 +4,8 @@ Requires=docker.service
 After=docker.service
 
 [Service]
-ExecStartPre=/usr/bin/docker pull vllm/vllm-openai:latest
-ExecStart=docker run --rm --gpus all --name %n -v /mnt/model:/model -p 127.0.0.1:8000:8000 --ipc=host vllm/vllm-openai:latest --tensor-parallel-size $TENSOR_PARALLEL_SIZE --model /model --served-model-name $MODEL_NAME --enable-prompt-tokens-details
+ExecStartPre=/usr/bin/docker pull vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
+ExecStart=/spec/run-engine vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484 %n $MODEL_NAME
 ExecStop=-/usr/bin/docker stop %n
 
 TimeoutStartSec=2h

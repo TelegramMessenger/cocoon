@@ -42,6 +42,9 @@ class GuestCTX {
   td::Status update_normal_pages(td::uint64 gpa, td::Slice pages);
   td::Status update_vmsa_page(td::Slice page);
   td::Status update_zero_pages(td::uint64 gpa, td::uint64 size);
+  // The contents of the secrets and CPUID pages are provided by the firmware and are not measured, only their GPA is.
+  void update_secrets_page(td::uint64 gpa);
+  void update_cpuid_page(td::uint64 gpa);
 
  private:
   // 8.17 SNP_LAUNCH_UPDATE

@@ -16,13 +16,13 @@ constexpr typename std::enable_if<std::is_integral<T>::value, bool>::type is_pow
 
 td::Status GuestCTX::update_normal_pages(td::uint64 gpa, td::Slice pages) {
   if (!is_pow2_aligned(pages.size(), kPageSize)) {
-    return td::Status::Error(PSTRING() << "GuestCTX: zero pages are not aligned to page size: " << pages.size());
+    return td::Status::Error(PSTRING() << "GuestCTX: normal pages are not aligned to page size: " << pages.size());
   }
 
   td::uint64 offset = 0;
   while (offset != pages.size()) {
     const auto page = pages.substr(offset, kPageSize);
-    update(PageType::Normal, offset, SHA384(page));
+    update(PageType::Normal, gpa + offset, SHA384(page));
 
     offset += kPageSize;
   }
@@ -38,6 +38,14 @@ td::Status GuestCTX::update_vmsa_page(td::Slice page) {
   update(PageType::VMSA, 0xfffffffff000ULL, SHA384(page));
 
   return td::Status::OK();
+}
+
+void GuestCTX::update_secrets_page(td::uint64 gpa) {
+  update(PageType::Secrets, gpa, td::UInt384::zero());
+}
+
+void GuestCTX::update_cpuid_page(td::uint64 gpa) {
+  update(PageType::CpuId, gpa, td::UInt384::zero());
 }
 
 td::Status GuestCTX::update_zero_pages(td::uint64 gpa, td::uint64 size) {
