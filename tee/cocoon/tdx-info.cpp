@@ -12,9 +12,27 @@
 #include "tee/cocoon/utils.h"
 
 #include <cstdio>
+#include <memory>
 #include <set>
 
 namespace {
+
+// A single connection needs only the verifier selected by the peer's certificate.
+// In particular, inspecting a TDX peer must not require the AMD trust chains.
+class InspectRATLS final : public cocoon::RATLSInterface {
+ public:
+  td::Result<tdx::RATLSAttestationReport> attest(const td::UInt512 &user_claims,
+                                                 const tdx::RATLSExtensions &extensions) const override {
+    TRY_RESULT(verifier, tdx::RATLSVerifier::make({}));
+    return verifier.verify(user_claims, extensions);
+  }
+
+  td::Result<sev::RATLSAttestationReport> attest(const td::UInt512 &user_claims,
+                                                 const sev::RATLSExtensions &extensions) const override {
+    TRY_RESULT(verifier, sev::RATLSVerifier::make(nullptr, {}));
+    return verifier.verify(user_claims, extensions);
+  }
+};
 
 td::Result<tdx::LaunchParams> parse_measure_request(td::Slice path) {
   TRY_RESULT(content, td::read_file_str(path.str()));
@@ -95,8 +113,13 @@ td::actor::Task<td::Unit> check_task(td::actor::Task<td::Unit> t) {
   co_return td::Unit();
 }
 
-td::actor::Task<td::Unit> run(td::CSlice host, td::int32 port, bool fake_tee, td::actor::Scheduler *scheduler) {
-  auto ratls = co_await cocoon::RATLSInterface::make(scheduler, fake_tee);
+td::actor::Task<td::Unit> run(td::CSlice host, td::int32 port, bool fake_tee) {
+  cocoon::RATLSInterfaceRef ratls;
+  if (fake_tee) {
+    ratls = co_await cocoon::RATLSInterface::make(nullptr, true);
+  } else {
+    ratls = std::make_shared<InspectRATLS>();
+  }
   td::IPAddress ip_address;
   co_await ip_address.init_host_port(host, port);
   auto cert = co_await cocoon::generate_cert_and_key(nullptr);
@@ -166,12 +189,8 @@ int main(int argc, char **argv) {
   // Start scheduler
   td::actor::Scheduler sched{{1}};
 
-  sched.run_in_context([&] {
-    // Create proxy actors for each configured port
-    check_task(run(host, port, fake_tee, &sched)).start().detach("check_task");
-  });
+  sched.run_in_context([&] { check_task(run(host, port, fake_tee)).start().detach("check_task"); });
 
-  LOG(INFO) << "Proxies started";
   sched.start();
   while (sched.run(10)) {
     // empty
