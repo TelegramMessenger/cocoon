@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Save HGX GPU physical IDs and manage Fabric Manager modes and partitions."""
+
+import argparse
+import ctypes as C
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from contextlib import closing
+from pathlib import Path
+
+
+SERVICE = 'nvidia-fabricmanager.service'
+PARTITION_READY_TIMEOUT = 30
+DEFAULT_CONFIG = Path('/usr/share/nvidia/nvswitch/fabricmanager.cfg')
+PCI = Path('/sys/bus/pci/devices')
+PROC = Path('/proc')
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+
+
+class Connect(C.Structure):
+    _fields_ = [('version', C.c_uint), ('address', C.c_char * 256),
+                ('timeout', C.c_uint), ('unix', C.c_uint), ('kind', C.c_uint)]
+
+
+class GPU(C.Structure):
+    _fields_ = [('physical_id', C.c_uint), ('uuid', C.c_char * 80), ('pci', C.c_char * 32),
+                ('links', C.c_uint), ('max_links', C.c_uint), ('rate', C.c_uint)]
+
+
+class Partition(C.Structure):
+    _fields_ = [('id', C.c_uint), ('active', C.c_uint), ('count', C.c_uint), ('gpus', GPU * 16)]
+
+
+class PartitionList(C.Structure):
+    _fields_ = [('version', C.c_uint), ('count', C.c_uint), ('maximum', C.c_uint),
+                ('partitions', Partition * 64)]
+
+
+class FabricManagerUnavailable(ValueError):
+    """The FM connection or fabric may still be coming up."""
+
+
+class NoSupportedPartitions(ValueError):
+    """FM answered a partition query successfully but returned an empty list."""
+
+
+class FabricManager:
+    def __init__(self, config):
+        try:
+            self.lib = C.CDLL('libnvfm.so.1')
+        except OSError as error:
+            raise ValueError('Partition commands require libnvfm.so.1; install the Fabric Manager '
+                             'SDK/runtime matching the installed FM version') from error
+        self.handle = C.c_void_p()
+        signatures = {'fmLibInit': [], 'fmLibShutdown': [],
+                      'fmConnect': [C.POINTER(Connect), C.POINTER(C.c_void_p)],
+                      'fmDisconnect': [C.c_void_p],
+                      'fmGetSupportedFabricPartitions': [C.c_void_p, C.POINTER(PartitionList)],
+                      'fmActivateFabricPartition': [C.c_void_p, C.c_uint],
+                      'fmDeactivateFabricPartition': [C.c_void_p, C.c_uint]}
+        for name, arguments in signatures.items():
+            function = getattr(self.lib, name)
+            function.argtypes, function.restype = arguments, C.c_int
+        self.call('fmLibInit')
+        try:
+            params = Connect()
+            params.version, params.timeout = C.sizeof(Connect) | (2 << 24), 3000
+            if config.get('FM_CMD_UNIX_SOCKET_PATH'):
+                address = config['FM_CMD_UNIX_SOCKET_PATH']
+                params.kind, params.unix = 2, 1
+            elif config.get('FM_CMD_VSOCK_CID'):
+                address = f"{config['FM_CMD_VSOCK_CID']}:{config.get('FM_CMD_VSOCK_PORT_NUMBER', '1447971919')}"
+                params.kind = 3
+            else:
+                host = config.get('FM_CMD_BIND_INTERFACE') or '127.0.0.1'
+                address = f"{'127.0.0.1' if host == '0.0.0.0' else host}:{config.get('FM_CMD_PORT_NUMBER') or '6666'}"
+                params.kind = 1
+            if len(address.encode()) >= 256:
+                raise ValueError('FM API address is too long')
+            params.address = address.encode()
+            result = self.lib.fmConnect(C.byref(params), C.byref(self.handle))
+            if result == -6 and params.kind != 3:
+                # Older SDKs accept the v1 prefix of the connection structure.
+                params.version = (C.sizeof(Connect) - C.sizeof(C.c_uint)) | (1 << 24)
+                result = self.lib.fmConnect(C.byref(params), C.byref(self.handle))
+            self.check('fmConnect', result)
+        except Exception:
+            self.lib.fmLibShutdown()
+            raise
+
+    @staticmethod
+    def check(name, result):
+        errors = {-1: 'bad parameter', -2: 'generic error', -3: 'feature not supported/enabled',
+                  -4: 'not initialized', -5: 'timeout', -6: 'SDK/library version mismatch',
+                  -7: 'in use', -8: 'not configured/initializing', -9: 'connection failed',
+                  -10: 'NVLink error', -12: 'resource in use', -15: 'resource not ready', -22: 'FM not ready'}
+        if result:
+            error = FabricManagerUnavailable if result in (-5, -8, -9, -15, -22) else ValueError
+            raise error(f'{name}: {errors.get(result, "FM error")} ({result})')
+
+    def call(self, name, *args):
+        self.check(name, getattr(self.lib, name)(*args))
+
+    def partitions(self):
+        result = PartitionList()
+        result.version = C.sizeof(PartitionList) | (1 << 24)
+        self.call('fmGetSupportedFabricPartitions', self.handle, C.byref(result))
+        if result.count > 64 or any(part.count > 16 for part in result.partitions[:result.count]):
+            raise ValueError('Invalid partition/GPU count returned by libnvfm')
+        partitions = [{'id': part.id, 'active': bool(part.active),
+                       'gpus': [gpu.physical_id for gpu in part.gpus[:part.count]]}
+                      for part in result.partitions[:result.count]]
+        if len({part['id'] for part in partitions}) != len(partitions):
+            raise ValueError('Duplicate partition IDs returned by libnvfm')
+        return partitions
+
+    def close(self):
+        self.lib.fmDisconnect(self.handle)
+        self.lib.fmLibShutdown()
+
+
+def run(command, timeout=30, check=True):
+    result = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=timeout)
+    if check and result.returncode:
+        raise ValueError(f'{command[0]}: {result.stderr.strip() or result.stdout.strip()}')
+    return result
+
+
+def read_config(path):
+    text = '\n'.join(line.split('#', 1)[0] for line in path.read_text().splitlines())
+    return {key: value.strip() for key, value in
+            re.findall(r'^[ \t]*([A-Z][A-Z0-9_]*)[ \t]*=[ \t]*(.*)$', text, re.MULTILINE)}
+
+
+def config_argument(argv):
+    configured = None
+    for index, arg in enumerate(argv):
+        option, equals, value = arg.partition('=')
+        if option not in ('-c', '--config', '--fm-config-file'):
+            continue
+        if not equals:
+            value = argv[index + 1] if index + 1 < len(argv) else ''
+        if not value or value.startswith('-'):
+            raise ValueError(f'Missing Fabric Manager config path after {option}')
+        configured = value
+    return configured
+
+
+def check_service_config(path, state):
+    # The wrapper's --fm-config-file overrides FM_CONFIG_FILE even when the service is stopped.
+    env = dict(item.split('=', 1) for item in shlex.split(state.get('Environment', '')) if '=' in item)
+    command = re.search(r'argv\[\]=(.*?) ;', state.get('ExecStart', ''))
+    configured = config_argument(shlex.split(command[1])) if command else None
+    if configured in (None, '$FM_CONFIG_FILE', '${FM_CONFIG_FILE}'):
+        configured = env.get('FM_CONFIG_FILE') or DEFAULT_CONFIG
+    if Path(configured).resolve() != path.resolve():
+        raise ValueError(f'{SERVICE} uses {configured}, but --config selects {path}')
+
+    # Check the actual daemon as well, including any overrides applied by the wrapper.
+    pid = int(state.get('MainPID', '0'))
+    if pid:
+        argv = (PROC / str(pid) / 'cmdline').read_bytes().decode(errors='surrogateescape').split('\0')
+        actual = config_argument(argv)
+        if actual and Path(actual).resolve() != path.resolve():
+            raise ValueError(f'Running Fabric Manager uses {actual}, but --config selects {path}')
+
+
+def service_state(path=None):
+    result = run(['systemctl', 'show', SERVICE, '-p',
+                  'LoadState,ActiveState,SubState,Job,Environment,ExecStart,MainPID'])
+    state = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    active, sub = state.get('ActiveState'), state.get('SubState')
+    if state.get('LoadState') != 'loaded':
+        raise ValueError(f'{SERVICE} is not loaded')
+    if state.get('Job') or active not in ('active', 'inactive', 'failed'):
+        raise ValueError(f'Fabric Manager has a pending job or unstable state ({active}/{sub})')
+    if active == 'active' and sub != 'running':
+        raise ValueError(f'Fabric Manager is active but not running ({sub})')
+    if active != 'active' and int(state.get('MainPID', '0')):
+        raise ValueError(f'Fabric Manager still has a main process ({state["MainPID"]})')
+    if path is not None:
+        check_service_config(path, state)
+    print(f'Fabric Manager: {active}/{sub}')
+    return active == 'active'
+
+
+def verify_shared_mode(config, *, retry_empty=True):
+    # systemd can report active while FM still has an empty partition list.
+    deadline = time.monotonic() + PARTITION_READY_TIMEOUT
+    waiting = False
+    while True:
+        try:
+            with closing(FabricManager(config)) as fm:
+                if fm.partitions():
+                    return
+            reason = 'no supported partitions in shared mode'
+            if not retry_empty:
+                raise NoSupportedPartitions(reason)
+            failure = NoSupportedPartitions
+        except FabricManagerUnavailable as error:
+            reason = str(error)
+            failure = FabricManagerUnavailable
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if not waiting:
+            print(f'Waiting up to {PARTITION_READY_TIMEOUT}s for Fabric Manager partitions ({reason})...', flush=True)
+            waiting = True
+        time.sleep(min(1, remaining))
+        if time.monotonic() >= deadline:
+            break
+    raise failure(f'Timed out after {PARTITION_READY_TIMEOUT}s waiting for Fabric Manager partitions: {reason}')
+
+
+def start_service(path, config, restart=False, *, retry_empty=True):
+    # Wait for the systemd job, including the unit's own stop/start timeouts.
+    run(['systemctl', 'restart' if restart else 'start', SERVICE], timeout=None)
+    if not service_state(path):
+        raise ValueError('Fabric Manager did not stay running')
+    if config.get('FABRIC_MODE') == '1':
+        verify_shared_mode(config, retry_empty=retry_empty)
+
+
+def host_gpus():
+    devices = {}
+    for device in sorted(PCI.iterdir()):
+        if ((device / 'vendor').read_text().strip() == '0x10de'
+                and int((device / 'class').read_text(), 16) >> 16 == 3):
+            devices[device.name] = (device / 'driver').resolve().name if (device / 'driver').exists() else ''
+    return devices
+
+
+def pci_address(value):
+    match = re.fullmatch(r'(?:(?P<domain>[0-9a-fA-F]{1,8}):)?'
+                         r'(?P<bus>[0-9a-fA-F]{2}):(?P<slot>[0-9a-fA-F]{2})\.(?P<fn>[0-7])', value)
+    if not match or int(match['slot'], 16) > 31:
+        raise ValueError(f'Invalid PCI address: {value!r}')
+    return (f"{int(match['domain'] or '0', 16):04x}:{match['bus'].lower()}:"
+            f"{match['slot'].lower()}.{match['fn']}")
+
+
+def add_mapping(mapping, devices, physical_id, address):
+    address = pci_address(address)
+    if physical_id <= 0 or address not in devices:
+        raise ValueError(f'Invalid physical ID/host GPU mapping: {physical_id}={address}')
+    if physical_id in mapping and mapping[physical_id] != address:
+        raise ValueError(f'Conflicting addresses for physical ID {physical_id}')
+    if any(key != physical_id and value == address for key, value in mapping.items()):
+        raise ValueError(f'{address} maps to multiple physical IDs')
+    mapping[physical_id] = address
+
+
+def require_idle(addresses):
+    """Check QEMU assignments and device holders before fabric changes."""
+    addresses = set(addresses)
+    for file in PROC.glob('[0-9]*/comm'):
+        try:
+            if not file.read_text().strip().startswith('qemu-system'):
+                continue
+            args = (file.parent / 'cmdline').read_bytes().decode(errors='replace').split('\0')
+        except FileNotFoundError:
+            continue
+        if not args[0]:
+            raise ValueError(f'QEMU PID {file.parent.name} has not finished exiting; wait for teardown before changing GPUs')
+        if args and Path(args[0]).name.startswith('qemu-system-'):
+            assigned = {pci_address(value) for arg in args if arg.startswith('vfio-pci,')
+                        for value in re.findall(r'(?:^|,)host=([0-9a-fA-F:.]+)', arg)}
+            if assigned & addresses:
+                raise ValueError(f'GPU(s) {", ".join(sorted(assigned & addresses))} belong to '
+                                 f'QEMU PID {file.parent.name}; shut down that worker first')
+    paths = set()
+    for address in addresses:
+        device = PCI / address
+        group = device / 'iommu_group'
+        if group.exists():
+            paths.add(Path('/dev/vfio') / group.resolve().name)
+        paths.update(Path('/dev/vfio/devices') / item.name for item in (device / 'vfio-dev').glob('*'))
+        if (device / 'driver').resolve().name == 'nvidia':
+            paths.update(Path('/dev').glob('nvidia[0-9]*'))
+    paths = sorted(path for path in paths if path.exists())
+    if paths:
+        result = run(['fuser', *paths], check=False)
+        if result.returncode == 0:
+            raise ValueError(f'GPU device(s) in use by PID(s) {result.stdout.strip()}; stop their users first')
+        if result.returncode != 1 or result.stderr.strip():
+            raise ValueError(f'Cannot check GPU ownership: {result.stderr.strip()}')
+
+
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat() if path.exists() else None
+    fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+            if mode:
+                os.fchmod(output.fileno(), mode.st_mode & 0o777)
+                os.fchown(output.fileno(), mode.st_uid, mode.st_gid)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def configure_mode(path, mode, devices, running):
+    path = path.resolve()
+    original = path.read_bytes().decode()
+    values = {'FABRIC_MODE': str(mode), 'FABRIC_MODE_RESTART': '0'}
+    if mode == 1:
+        values['PARTITION_RAIL_POLICY'] = 'symmetric'
+    text = original
+    current = read_config(path)
+    for key, value in values.items():
+        if current.get(key) == value:
+            continue
+        pattern = rf'^[ \t]*{key}[ \t]*=.*$'
+        text = (re.sub(pattern, f'{key}={value}', text, flags=re.MULTILINE)
+                if re.search(pattern, text, re.MULTILINE) else text.rstrip() + f'\n{key}={value}\n')
+    # Only shared mode can be confirmed here without restarting. On --reset
+    # the file may say automatic while the daemon still runs in shared mode.
+    if mode == 1 and text == original and running:
+        verify_shared_mode(current)
+        return
+    require_idle(devices)
+    backup = None
+    if text != original:
+        backup = path.with_name(path.name + '.cocoon-backup')
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        elif backup.read_bytes() != original.encode():
+            # Preserve the first backup and keep this transaction recoverable if stop fails.
+            backup = path.with_name(path.name + '.cocoon-previous')
+            atomic_write(backup, original)
+        print(f'Pre-change config saved to {backup}', flush=True)
+        atomic_write(path, text)
+    updated = {**current, **values}
+    switching_to_shared = mode == 1 and current.get('FABRIC_MODE', '0') == '0'
+    try:
+        try:
+            start_service(path, updated, restart=running, retry_empty=not switching_to_shared)
+        except NoSupportedPartitions:
+            if not switching_to_shared:
+                raise
+            # B200 GPUs can still report the previous automatic partition on
+            # the first shared startup. Rediscover them once in shared mode.
+            require_idle(devices)
+            print('No partitions after switching from automatic mode. Restarting Fabric Manager once in shared mode.',
+                  flush=True)
+            start_service(path, updated, restart=True)
+    except (Exception, KeyboardInterrupt) as error:
+        reason = str(error) or type(error).__name__
+        try:
+            # A worker may have claimed a GPU during the readiness wait.
+            # Rolling back also interrupts the fabric.
+            require_idle(devices)
+            # A timed-out or interrupted systemctl client can leave a start job behind.
+            # A synchronous stop replaces that job before we touch its config.
+            run(['systemctl', 'stop', SERVICE], timeout=None)
+            if service_state():
+                raise ValueError('Fabric Manager is still running after stop')
+            if text != original:
+                atomic_write(path, original)
+            if running:
+                start_service(path, current)
+        except (Exception, KeyboardInterrupt) as rollback:
+            detail = str(rollback) or type(rollback).__name__
+            recovery = f' Pre-change config: {backup}' if backup else ''
+            raise ValueError(f'Fabric Manager mode change failed: {reason}. '
+                             f'Rollback failed: {detail}.{recovery}') from rollback
+        raise ValueError(f'Fabric Manager mode change failed: {reason}. Restored {path} and '
+                         f'the previous service state ({"running" if running else "stopped"}).') from error
+
+
+def gpu_mapping(devices):
+    """Read physical module IDs while the host NVIDIA driver can query the GPUs."""
+    unavailable = [address for address, driver in devices.items() if driver != 'nvidia']
+    if unavailable:
+        raise ValueError('Cannot capture physical IDs: GPU(s) ' + ', '.join(unavailable) +
+                         ' are not bound to the host NVIDIA driver. Run --init before enabling '
+                         'CC and binding GPUs to VFIO. Fabric Manager configuration was not changed.')
+    try:
+        xml = run(['nvidia-smi', '-q', '-x']).stdout
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise ValueError('Cannot capture physical IDs with nvidia-smi. Run --init while the '
+                         'host NVIDIA driver can query all GPUs, before enabling CC/passthrough. '
+                         f'Fabric Manager configuration was not changed. Details: {error}') from error
+    mapping = {}
+    for gpu in ET.fromstring(xml).findall('gpu'):
+        address = (gpu.findtext('pci/pci_bus_id') or gpu.get('id', '')).strip()
+        module = (gpu.findtext('gpu_module_id') or gpu.findtext('platformInfo/module_id')
+                  or gpu.findtext('platform_info/module_id') or '').strip()
+        if not module.isdecimal():
+            raise ValueError(f'nvidia-smi did not report a physical Module ID for {address}')
+        if pci_address(address) in mapping.values() or int(module) in mapping:
+            raise ValueError(f'Duplicate physical Module ID or PCI address: {module}={address}')
+        add_mapping(mapping, devices, int(module), address)
+    missing = set(devices) - set(mapping.values())
+    if missing:
+        raise ValueError('Physical ID map is incomplete; missing host GPU(s): ' + ', '.join(sorted(missing)))
+    return dict(sorted(mapping.items()))
+
+
+def saved_mapping(path, devices):
+    if not path.exists():
+        print(f'GPU map not found: {path}; host PCI addresses will be UNKNOWN.', file=sys.stderr)
+        return {}
+    cached = json.loads(path.read_text())
+    if not isinstance(cached, dict) or not isinstance(cached.get('gpus'), dict):
+        raise ValueError(f'Invalid GPU map in {path}; expected a JSON object containing gpus')
+    if cached.get('boot_id') != BOOT_ID.read_text().strip():
+        print(f'Ignoring GPU map from another host boot: {path}; host PCI addresses will be UNKNOWN.',
+              file=sys.stderr)
+        return {}
+    mapping = {}
+    for key, address in cached['gpus'].items():
+        if not key.isdecimal() or not isinstance(address, str):
+            raise ValueError(f'Invalid GPU map entry in {path}: {key!r}={address!r}')
+        add_mapping(mapping, devices, int(key), address)
+    return mapping
+
+
+def partition_ids(values):
+    try:
+        ids = {int(value) for group in values for value in group.split(',')}
+    except ValueError as error:
+        raise ValueError('Partition IDs must be integers separated by spaces or commas') from error
+    if any(value < 0 or value > 0xffffffff for value in ids):
+        raise ValueError('Partition IDs must be between 0 and 4294967295')
+    return ids
+
+
+def change_partitions(fm, partitions, requested, enabled, mapping, devices):
+    by_id = {part['id']: part for part in partitions}
+    if requested - by_id.keys():
+        raise ValueError(f'Unsupported partition IDs: {sorted(requested - by_id.keys())}')
+    pending = [by_id[key] for key in sorted(requested) if by_id[key]['active'] != enabled]
+    if enabled:
+        active_gpus = {gpu for part in partitions if part['active'] for gpu in part['gpus']}
+        for part in pending:
+            if active_gpus.intersection(part['gpus']):
+                raise ValueError(f'Partition {part["id"]} overlaps an active/requested partition; disable it first')
+            active_gpus.update(part['gpus'])
+    if not pending:
+        print('Requested partition(s) are already ' + ('enabled.' if enabled else 'disabled.'))
+        return partitions
+    physical_ids = {gpu for part in pending for gpu in part['gpus']}
+    # Without verified PCI mappings, check every host GPU before making changes.
+    require_idle([mapping[key] for key in physical_ids] if physical_ids <= mapping.keys() else devices)
+    for part in pending:
+        fm.call('fmActivateFabricPartition' if enabled else 'fmDeactivateFabricPartition', fm.handle, part['id'])
+        print(f'Partition {part["id"]}: {"enabled" if enabled else "disabled"}', flush=True)
+    updated = fm.partitions()
+    states = {part['id']: part['active'] for part in updated}
+    unconfirmed = [key for key in sorted(requested) if states.get(key) != enabled]
+    if unconfirmed:
+        raise ValueError(f'FM did not confirm the requested state for partition(s): {unconfirmed}')
+    return updated
+
+
+def print_partitions(partitions, mapping):
+    print(f'\n{"PARTITION":<11}{"STATE":<11}{"GPUS":<6}PHYSICAL ID=HOST PCI ADDRESS')
+    unresolved = set()
+    for part in sorted(partitions, key=lambda part: part['id']):
+        entries = []
+        for physical_id in part['gpus']:
+            if physical_id not in mapping:
+                unresolved.add(physical_id)
+            entries.append(f'{physical_id}={mapping.get(physical_id, "UNKNOWN")}')
+        print(f'{part["id"]:<11}{"active" if part["active"] else "inactive":<11}'
+              f'{len(entries):<6}{"  ".join(entries)}')
+    if not partitions:
+        print('No supported partitions.')
+    if unresolved:
+        print('Host PCI mapping unavailable for physical IDs: ' + ', '.join(map(str, sorted(unresolved))) +
+              '. Capture the map with --init before enabling CC/VFIO. '
+              'Partition changes without a complete mapping require all host GPUs to be idle.', file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument('--init', action='store_true',
+                         help='Save physical GPU IDs, then configure shared mode (FABRIC_MODE=1)')
+    actions.add_argument('--reset', action='store_true',
+                         help='Start or restart Fabric Manager in automatic mode (FABRIC_MODE=0) and keep the saved GPU map')
+    actions.add_argument('--list-partitions', action='store_true',
+                         help='List supported partitions, active state, and saved host PCI mappings')
+    actions.add_argument('--enable', nargs='+', metavar='ID',
+                         help='Activate partitions; IDs separated by spaces or commas')
+    actions.add_argument('--disable', nargs='+', metavar='ID',
+                         help='Deactivate partitions; IDs separated by spaces or commas')
+    parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG,
+                        help='Configuration file used by nvidia-fabricmanager.service')
+    parser.add_argument('--cache', type=Path, default=Path('/var/lib/cocoon/nvidia-fabric-gpus.json'),
+                        help='Saved JSON physical-ID-to-host-PCI map')
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        raise ValueError('Run as root')
+    values = args.enable if args.enable is not None else args.disable
+    requested = partition_ids(values) if values is not None else None
+    # Validate the config and service before writing the GPU map.
+    config = read_config(args.config)
+    devices = host_gpus()
+    if not devices:
+        raise ValueError('No NVIDIA GPUs found on the local host')
+    running = service_state(args.config)
+    if args.init:
+        mapping = gpu_mapping(devices)
+        atomic_write(args.cache, json.dumps({'boot_id': BOOT_ID.read_text().strip(),
+                                            'gpus': mapping}, indent=2) + '\n')
+        print(f'Physical GPU map saved to {args.cache}', flush=True)
+        for physical_id, address in mapping.items():
+            print(f'  {physical_id} = {address}')
+    if args.init or args.reset:
+        configure_mode(args.config, 1 if args.init else 0, devices, running)
+        print('Fabric Manager is configured in ' + ('shared mode (1).' if args.init else 'automatic mode (0).'))
+        return 0
+    if config.get('FABRIC_MODE', '0') != '1':
+        raise ValueError('Partition commands require shared mode (FABRIC_MODE=1); initialize FM first')
+    if not running:
+        raise ValueError('Fabric Manager is not active; start it before managing partitions')
+    mapping = saved_mapping(args.cache, devices)
+    fm = FabricManager(config)
+    try:
+        partitions = fm.partitions()
+        if requested is not None:
+            partitions = change_partitions(fm, partitions, requested, args.enable is not None, mapping, devices)
+        print_partitions(partitions, mapping)
+    finally:
+        fm.close()
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, AttributeError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        print(f'ERROR: {error}', file=sys.stderr)
+        sys.exit(1)

@@ -44,35 +44,33 @@ VFIO (Virtual Function I/O) allows TDX guest to access GPU hardware directly:
 
 ### Host Setup
 
-Use [`scripts/setup-gpu-vfio`](../scripts/setup-gpu-vfio) script:
+> [!IMPORTANT]
+> On HGX hosts using shared partitions, **initialize the fabric before binding any GPU to VFIO**.
+> After each host boot, run `sudo ./scripts/setup-nvidia-fabric --init` while all GPUs are idle and bound to the NVIDIA driver.
+> The script needs `nvidia-smi` to map physical GPU IDs to PCI addresses. See [Multi-GPU Setup](#multi-gpu-setup) for partition selection and activation.
 
 ```bash
-# List GPUs
+# List GPUs and check their readiness
 ./scripts/setup-gpu-vfio
 
-# Setup GPU for TDX passthrough
+# Prepare a GPU for passthrough
 sudo ./scripts/setup-gpu-vfio --setup 0000:01:00.0
 
-# Restore GPU to normal usage
-sudo ./scripts/setup-gpu-vfio --restore 0000:01:00.0
+# Check the idle GPU as the user who will launch the worker
+./scripts/setup-gpu-vfio --verify 0000:01:00.0
 ```
 
-The script:
-1. Enables CC mode on GPU (disables pPCIe mode)
-2. Detaches GPU from NVIDIA driver
-3. Binds to vfio-pci driver
-4. Configures udev rules for permissions (?)
+[`setup-gpu-vfio --setup`](../scripts/setup-gpu-vfio) enables CC, configures VFIO permissions and binds the GPU to `vfio-pci`. The launcher checks every selected GPU and stops if VFIO binding or CC mode cannot be verified.
 
-**Manual setup:** The script is essentially a wrapper over [NVIDIA GPU admin tools](https://github.com/nvidia/gpu-admin-tool). It may better suit your needs as the script is not tested for different setups.
+Non-root checks use [NVIDIA's VFIO backend](https://github.com/NVIDIA/gpu-admin-tools#mmio-through-vfio-pci). The worker user needs access to `/dev/vfio/vfio` and the GPU's `/dev/vfio/<group>` device. Setup prefers the `kvm` group when available. Set `VFIO_DEVICE_GROUP` during setup to choose another group. If an existing `gpu-admin-tools` checkout lacks `--mmio-access-type vfio`, update it before launching.
+
+After stopping the worker, run `sudo ./scripts/setup-gpu-vfio --restore 0000:01:00.0` to return the GPU to the host.
 
 ### QEMU Configuration
 
-See [`scripts/cocoon-launch`](../scripts/cocoon-launch) for full QEMU setup.
+Without GPU passthrough, [`cocoon-launch`](../scripts/cocoon-launch) keeps the original single PCIe root port and default MMIO64 settings.
 
-GPU passed to guest via: `-device vfio-pci,host=<pci-address>`
-
-### TDX Limitations
-- Currently only one GPU per guest is supported. This restriction will be lifted in the future.
+With GPU passthrough, it creates eight PCIe root ports and sets a 16 TiB MMIO64 window. On TDX workers, it fills unused ports with empty virtio serial controllers to keep the [measured ACPI layout](tdx-and-images.md#measurement-registers) consistent across GPU counts.
 
 ## GPU Attestation
 
@@ -91,14 +89,13 @@ NVIDIA GPUs with CC support can generate hardware attestations similar to TDX:
 
 Implementation: [`reprodebian/gpu_attest/gpu_attest.py`](../reprodebian/gpu_attest/gpu_attest.py)
 
-During TEE guest boot (via systemd service `nvidia-tee.service`, runs before `cocoon-init`):
+GPU attestation runs at guest boot only. Before the worker starts, `nvidia-tee.service` lists the GPUs visible through NVML and requires the driver to report **Not Ready**. It verifies each GPU in a fresh process with a new nonce and requires exactly one claim matching that nonce and the GPU's attestation certificate. Missing results or duplicate GPU identities block startup.
 
-1. Script calls NVIDIA attestation SDK
-2. Generates GPU evidence with random nonce
-3. Verifies attestation against policy
-4. Checks: CC mode enabled, firmware signatures valid, certificates not revoked
+The guest checks the passthrough mode in each signed GPU report. A single Blackwell GPU may report single passthrough (SPT) or multiple passthrough (MPT). A single Hopper GPU must report SPT unless its report predates the feature flag. For a multi-GPU guest, every Blackwell GPU must report MPT. Mixed modes and PPCIe block startup.
 
-If verification fails → guest boot fails (prevents running without valid GPU).
+After every GPU passes, the guest checks the visible UUIDs and architectures again and verifies CC mode and NVLink connectivity locally. The service confirms the driver is still **Not Ready**, sets it to **Ready** and reads the state back. A failed or unexpected readiness check blocks worker startup. The service never clears readiness.
+
+After success, the service stays active. A repeated `systemctl start nvidia-tee.service` does nothing. The unit refuses manual stops and restarts. To attest again, reboot the guest after draining the worker. If startup fails while the driver is still **Not Ready**, resolve the error and retry with `systemctl start cocoon-ready.target spec.service` inside the guest.
 
 **Policy:** See [`reprodebian/gpu_attest/attest_policy.json`](../reprodebian/gpu_attest/attest_policy.json)
 
@@ -171,9 +168,39 @@ Models are built using [`scripts/build-model`](../scripts/build-model):
 
 ## Multi-GPU Setup
 
-### Current Approach: Multiple Workers
+### One worker across multiple GPUs
 
-Run separate TDX guests, one GPU each:
+Use up to eight Blackwell GPUs with CC, NVLink encryption (NVLE) and NVLink peer access between every pair. The guest accepts Hopper GPUs only in single-GPU mode.
+
+For shared partitions on HGX, start with all GPUs idle and bound to the NVIDIA driver. Use [`setup-nvidia-fabric`](../scripts/setup-nvidia-fabric) to select a group.
+
+1. Run `sudo ./scripts/setup-nvidia-fabric --init` before VFIO binding on each host boot. This records physical IDs and PCI addresses and switches Fabric Manager to shared mode.
+2. Run `sudo ./scripts/setup-nvidia-fabric --list-partitions` and choose a partition matching the GPUs for this worker.
+3. [Prepare each GPU for VFIO](#host-setup), then activate the partition with `sudo ./scripts/setup-nvidia-fabric --enable ID`. Replace `ID` with the listed partition ID.
+
+For `--init` and `--reset`, `--config` must point to the file used by `nvidia-fabricmanager.service`. Fabric Manager can still be initializing after systemd reports it as running. In shared mode, the helper checks for supported partitions immediately. It retries temporary connection and readiness errors once per second for up to 30 seconds.
+
+On HGX B200, the first start after switching from automatic to shared mode can return an empty list even after the fabric is configured. On this transition, the first successful query with an empty list triggers an immediate GPU idle check and one more restart in shared mode. After that restart, `--init` allows up to 30 seconds for partitions to appear. Running `--init` again with shared mode already configured and running does not restart the service.
+
+To restore automatic mode, stop all GPU workloads and run `sudo ./scripts/setup-nvidia-fabric --reset`. The helper checks that all GPUs are idle, then starts or restarts Fabric Manager even if the file already contains `FABRIC_MODE=0`. It keeps the saved GPU map.
+
+If startup or verification fails after a mode change, the helper stops Fabric Manager, restores the previous config and starts the service again only if it was running before. If it cannot confirm that the GPUs are idle or the service has stopped, it leaves the new config in place and reports where it saved the previous one.
+
+List PCI addresses in the `[node]` section of `worker.conf` or repeat `--gpu` before the config path.
+
+```ini
+gpu = 0000:01:00.0, 0000:41:00.0
+```
+
+```bash
+./scripts/cocoon-launch --gpu 0000:01:00.0 --gpu 0000:41:00.0 worker.conf
+```
+
+Both examples set `--tensor-parallel-size 2` for SGLang or vLLM. Choose a model that supports the selected parallel size.
+
+### Separate workers
+
+To run two independent workers, give each instance its own GPU.
 
 ```bash
 # Worker 1 - GPU 0, instance 0
@@ -183,15 +210,7 @@ Run separate TDX guests, one GPU each:
 ./scripts/cocoon-launch --instance 1 --gpu 0000:41:00.0 worker.conf
 ```
 
-Each instance is independent (separate VM, separate wallet, separate keys).
-
-### Future: Multiple GPUs per Worker
-
-**Experimental** - a single worker with multiple GPUs may have issues, such as:
-- Interrupt routing problems
-- Poor parallelization in some models
-
-**TDX 2.0:** Will improve multi-GPU support and add NVLink encryption.
+Each instance gets its own VM, ports and persistent disk.
 
 ## Security Considerations
 

@@ -70,7 +70,7 @@ source venv/bin/activate || {
 }
 
 echo "Installing huggingface_hub..." >&2
-pip install huggingface_hub==1.0.1 >/dev/null || {
+pip install huggingface_hub==2.7.0 >/dev/null || {
     echo "ERROR: Failed to install huggingface_hub" >&2
     exit 1
 }

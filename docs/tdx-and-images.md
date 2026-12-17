@@ -131,31 +131,9 @@ After this initialization:
 
 ### Static vs Runtime Config
 
-**Static Config** (measured into RTMR[3]):
-```
-/spec/
-├── worker-config.json    # Worker settings
-├── init-engines.sh       # Startup script
-├── .gitignore           # Files to exclude from hash
-└── runtime/             # Not measured (see below)
-```
+[`cocoon-prepare-spec`](../reprodebian/cocoon-init/cocoon-prepare-spec) hashes the worker's `init` script, service templates and other static files. Changing a template changes the spec hash recorded in RTMR[3].
 
-Config hash is part of TDX measurements → different config = different attestation.
-
-**Runtime Config** (not measured):
-```
-/spec/runtime/
-├── runtime.vars          # Runtime variables for config templates
-└── global.config.json    # TON config with liteserver endpoints
-```
-
-Not part of measurements, but cannot affect security or correctness.
-
-**Why separate?**
-- Runtime parameters change frequently (e.g., liteserver endpoints)
-- Correctness of computation is not affected
-- Templates are verified (in static config), only values vary
-- Examples: TON liteserver IPs, model download URLs, cache directories
+The spec hash excludes `/spec/runtime/`, which contains `runtime.vars` and the TON network configuration. For [multi-GPU workers](gpu.md#multi-gpu-setup), the launcher writes `TENSOR_PARALLEL_SIZE` to `runtime.vars`. Changing that value alone leaves the spec hash unchanged. The TDX image hash also depends on the ACPI tables measured into RTMR[0].
 
 ## TDX Attestation (Quotes)
 
