@@ -204,7 +204,9 @@ void ClientRunningRequest::return_error_str(td::int32 ton_error_code, std::strin
   if (enable_debug_) {
     v["client"] = generate_client_debug_inner();
   }
-  sb << v.dump();
+  // The error text can quote request bytes that are not valid UTF-8 (a form field, a string cut mid-character).
+  // The default dump() throws on them, which would terminate the process; replace them with U+FFFD instead.
+  sb << v.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
   auto data = sb.as_cslice();
 
