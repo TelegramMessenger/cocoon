@@ -14,6 +14,7 @@
 #include "td/utils/buffer.h"
 #include "td/utils/misc.h"
 #include "td/utils/optional.h"
+#include "td/utils/utf8.h"
 #include "tdport/td/e2e/MessageEncryption.h"
 #include "runners/helpers/Ton.h"
 #include "third-party/multipart-parser-c/multipart_parser.h"
@@ -277,6 +278,11 @@ static td::Status decrypt_all_strings(nlohmann::json &b, td::Slice shared_secret
       if (value.is_string()) {
         auto v = value.get<std::string>();
         TRY_RESULT(nv, decrypt_string(v, shared_secret));
+        // The plaintext is the sender's choice and can be any bytes, but a JSON string must be valid UTF-8:
+        // dump() throws otherwise, and an exception that leaves an actor terminates the process.
+        if (!td::check_utf8(nv)) {
+          return td::Status::Error(ton::ErrorCode::protoviolation, "decrypted string is not valid UTF-8");
+        }
         value = nv;
       } else if (value.is_structured()) {
         TRY_STATUS(decrypt_all_strings(value, shared_secret));
@@ -1412,7 +1418,13 @@ td::Result<td::BufferSlice> validate_decrypt_request(std::string url, td::Slice 
     *max_tokens = ctx.max_tokens;
   }
   if (is_json) {
-    return td::BufferSlice(b.dump());
+    // dump() throws on a string that is not valid UTF-8. Decrypted strings are checked when they are decrypted, so
+    // this is a backstop: an exception that leaves this function terminates the process.
+    try {
+      return td::BufferSlice(b.dump());
+    } catch (const nlohmann::json::exception &) {
+      return td::Status::Error(ton::ErrorCode::protoviolation, "request cannot be serialized as JSON");
+    }
   } else {
     TRY_RESULT(v, store_multipart_form(content_type, fields));
     return td::BufferSlice{v};
