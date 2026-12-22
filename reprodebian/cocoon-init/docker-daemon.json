@@ -1,3 +1,4 @@
 {
-  "data-root": "/data/docker"
+  "data-root": "/data/docker",
+  "bip": "172.17.0.1/16"
 }

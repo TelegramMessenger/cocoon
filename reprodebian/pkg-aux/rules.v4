@@ -8,3 +8,11 @@
 #autologin -A INPUT -p tcp --dport 22 -j ACCEPT
 -A INPUT -p tcp -m multiport --dports 10000,11000:11009,12000:12009,13000:13009 -j ACCEPT
 COMMIT
+# Containers must not be reachable from outside the guest: drop anything addressed to the docker bridge subnet
+# (bip in docker-daemon.json) that does not come from the bridge. Docker itself accepts forwarded traffic to a
+# published port even when it is published on 127.0.0.1 only. The raw table is used because docker does not touch it.
+*raw
+:PREROUTING ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+-A PREROUTING ! -i docker0 -d 172.17.0.0/16 -j DROP
+COMMIT
