@@ -1363,11 +1363,8 @@ td::Result<td::Bits256> parse_bits256_from_json(td::Slice val) {
 td::Result<td::BufferSlice> validate_decrypt_request(std::string url, td::Slice content_type, td::BufferSlice request,
                                                      std::string *model, td::int64 *max_tokens,
                                                      const td::Bits256 &private_key, td::Bits256 *client_public_key) {
-  auto p = url.find('/');
-  if (p != std::string::npos) {
-    url = url.substr(p);
-  }
-
+  // The url is compared as is: the worker forwards it to the model server unchanged, so anything accepted here
+  // that is not exactly one of the paths below would reach another route of the model server.
   td::int32 is_json;
   if (url == "/v1/chat/completions") {
     is_json = true;
