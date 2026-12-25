@@ -29,6 +29,7 @@
 #include "td/utils/overloaded.h"
 #include "tl/TlObject.h"
 #include "ton/ton-types.h"
+#include <algorithm>
 #include <limits>
 #include <memory>
 
@@ -1516,7 +1517,14 @@ void ProxyRunner::forward_query(TcpClient::ConnectionId client_connection_id,
     }
   }
 
-  auto to_reserve = adjust_tokens(req->max_tokens_ + req->query_.size(), req->max_coefficient_, 10000);
+  // Reserve at the highest price multiplier: the worker bills each kind of token with its own multiplier, and
+  // finish_request() never charges more than the reservation, so it has to cover an honest request in full.
+  auto &root_config = runner_config()->root_contract_config;
+  auto max_multiplier =
+      std::max({root_config->prompt_tokens_price_multiplier(), root_config->cached_tokens_price_multiplier(),
+                root_config->completion_tokens_price_multiplier(), root_config->reasoning_tokens_price_multiplier()});
+  auto to_reserve = adjust_tokens(req->max_tokens_ + req->query_.size(), req->max_coefficient_,
+                                  static_cast<td::int32>(max_multiplier));
   auto R_worker_connection_id =
       choose_connection(req->model_name_, client->tokens_available(), (td::uint32)req->max_coefficient_, to_reserve,
                         encrypted_with.is_zero() ? 0 : 3);
@@ -1562,7 +1570,14 @@ void ProxyRunner::finish_request(const td::Bits256 &worker_request_id, const td:
                                  std::shared_ptr<ProxyWorkerConnectionInfo> worker_connection,
                                  ton::tl_object_ptr<cocoon_api::tokensUsed> tokens_used, td::int64 to_unlock,
                                  bool is_success, double work_time, double worker_run_time) {
-  auto to_deduct = tokens_used->total_tokens_used_;
+  // The worker bills by the request body, the reservation is made from the envelope, and the client, which is not
+  // attested, fills both. Never charge the client or credit the worker beyond what was reserved for this request:
+  // otherwise the proxy signs a worker payout that the client's deposit does not cover.
+  auto to_deduct = std::clamp<td::int64>(tokens_used->total_tokens_used_, 0, to_unlock);
+  if (to_deduct != tokens_used->total_tokens_used_) {
+    LOG(WARNING) << "proxy request " << worker_request_id.to_hex() << ": worker reported "
+                 << tokens_used->total_tokens_used_ << " tokens, reserved " << to_unlock << ", charging " << to_deduct;
+  }
   worker->adjust_balance(to_deduct);
   client->deduct(to_deduct);
   client->release_reserve(to_unlock);
