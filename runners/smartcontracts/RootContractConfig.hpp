@@ -60,8 +60,24 @@ class RootContractConfig {
     return &proxies_[x];
   }
 
+  /*
+   * version is changed by every update of the root contract that clients, proxies and workers must know
+   * before they work with each other: a proxy does not serve a client that knows a higher version.
+   * weak_version is changed by the other updates (now: the list of public keys). It only tells that the root
+   * contract has to be read again, nothing else may depend on it.
+   */
   auto version() const {
     return version_;
+  }
+  auto weak_version() const {
+    return weak_version_;
+  }
+  /* true if this config was read from a later state of the root contract than the one with these versions */
+  bool is_newer_than(td::uint32 version, td::uint32 weak_version) const {
+    return version_ > version || (version_ == version && weak_version_ > weak_version);
+  }
+  bool is_newer_than(const RootContractConfig &other) const {
+    return is_newer_than(other.version_, other.weak_version_);
   }
   auto params_version() const {
     return params_version_;
@@ -197,6 +213,8 @@ class RootContractConfig {
   std::vector<td::Bits256> workers_;
   std::vector<td::Bits256> models_;
   td::uint32 version_;
+  /* not stored in the TL form of the config: 0 after load_from_tl */
+  td::uint32 weak_version_{0};
 
   td::uint8 struct_version_;
   td::uint32 params_version_;

@@ -241,7 +241,12 @@ class ProxyRunner : public BaseRunner {
 
   td::Bits256 local_image_hash_unverified_;
 
+  /*
+   * versions of the root contract config that is in use. Clients are checked only against active_config_version_.
+   * active_config_weak_version_ is needed only to notice the updates that do not change the version
+   */
   td::uint32 active_config_version_{0};
+  td::uint32 active_config_weak_version_{0};
 
   std::map<std::string, std::shared_ptr<OldProxyContract>> old_proxy_contracts_;
   std::shared_ptr<ProxyStats> stats_ = std::make_shared<ProxyStats>();

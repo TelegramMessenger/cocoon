@@ -469,6 +469,7 @@ void ProxyRunner::custom_initialize(td::Promise<td::Unit> promise) {
   }
 
   active_config_version_ = snapshot_runner_config->root_contract_config->version();
+  active_config_weak_version_ = snapshot_runner_config->root_contract_config->weak_version();
   CHECK(snapshot_runner_config);
   CHECK(snapshot_runner_config->root_contract_config);
 
@@ -888,9 +889,11 @@ void ProxyRunner::close_all() {
 
 void ProxyRunner::on_root_contract_config_update(std::shared_ptr<RunnerConfig> config) {
   LOG(INFO) << "updated root contract: new_version=" << config->root_contract_config->version()
+            << " new_weak_version=" << config->root_contract_config->weak_version()
             << " new_params_version=" << config->root_contract_config->params_version();
   if (is_disabled() && is_disabled_until_version_ > config->root_contract_config->params_version()) {
     active_config_version_ = config->root_contract_config->version();
+    active_config_weak_version_ = config->root_contract_config->weak_version();
     return;
   }
   auto nc = config->root_contract_config.get();
@@ -938,6 +941,7 @@ void ProxyRunner::on_root_contract_config_update(std::shared_ptr<RunnerConfig> c
   }
 
   active_config_version_ = config->root_contract_config->version();
+  active_config_weak_version_ = config->root_contract_config->weak_version();
   flush_db();
 }
 
@@ -1017,7 +1021,7 @@ void ProxyRunner::alarm() {
     }
   }
 
-  if (r->root_contract_config->version() > active_config_version_) {
+  if (r->root_contract_config->is_newer_than(active_config_version_, active_config_weak_version_)) {
     on_root_contract_config_update(r);
   }
 

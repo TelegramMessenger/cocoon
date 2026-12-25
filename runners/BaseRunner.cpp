@@ -800,9 +800,10 @@ td::actor::Task<td::Unit> BaseRunner::update_root_contract_state() {
   LOG_CHECK(val->is_test() == is_test()) << "test mode mismatch";
 
   if (runner_config_) {
-    if (runner_config_->root_contract_config->version() < val->version()) {
+    if (val->is_newer_than(*runner_config_->root_contract_config)) {
       set_root_contract_config(std::move(val), ts);
-    } else if (runner_config_->root_contract_config->version() == val->version()) {
+    } else if (!runner_config_->root_contract_config->is_newer_than(*val)) {
+      /* the same state of the root contract */
       if (runner_config_->root_contract_ts < ts) {
         runner_config_->root_contract_ts = ts;
       }
