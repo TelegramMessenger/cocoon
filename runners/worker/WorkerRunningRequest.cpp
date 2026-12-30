@@ -115,13 +115,13 @@ void WorkerRunningRequest::start_request() {
         runner_config_->root_contract_config->completion_tokens_price_multiplier(),
         runner_config_->root_contract_config->reasoning_tokens_price_multiplier(),
         runner_config_->root_contract_config->price_per_token(), worker_private_key_, client_public_key_);
-    postprocessor_->add_prompt(req->payload_.as_slice());
+    postprocessor_->add_prompt(new_payload.as_slice());
 
     TRY_RESULT_ASSIGN(request, ton::http::HttpRequest::create(req->method_, req->url_, req->http_version_));
     for (auto &x : req->headers_) {
       auto name = x->name_;
       std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-      if (name == "content-length" || x->name_ == "transfer-encoding" || x->name_ == "connection") {
+      if (name == "content-length" || name == "transfer-encoding" || name == "connection") {
         continue;
       }
       ton::http::HttpHeader h{x->name_, x->value_};
